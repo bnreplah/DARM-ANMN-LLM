@@ -96,12 +96,30 @@ test('connect fails over across the pivot list and reports why each failed', asy
     if (url.startsWith('https://locked.example')) return { ok: false, status: 401 };
     return good;
   };
-  const r = await connect(['https://down.example', 'https://locked.example', 'http://bad.example', 'https://up.example'], { readToken: 't', fetchFn });
+  const r = await connect(['https://down.example', 'https://locked.example', 'http://bad.example', 'https://up.example'], { readToken: 't', tokenFor: 'https://down.example', fetchFn });
   assert.equal(r.archive, 'https://up.example');
   assert.equal(r.tried, 4);
   assert.deepEqual(r.failures.map((f) => f.reason), ['network', 'needs a read token', 'The archive must use https (http only for localhost).']);
   assert.equal(calls[0][1], 'Bearer t');
+  assert.deepEqual(calls.slice(1).map((c) => c[1]), [undefined, undefined], 'token stays with its own archive');
   await assert.rejects(() => connect(['https://down.example'], { fetchFn }), (e) => e.failures.length === 1);
+});
+
+test('a read token never reaches fallback or on-chain archives', async () => {
+  const seen = [];
+  const fetchFn = async (url, opts) => {
+    seen.push([new URL(url).host, opts.headers.authorization]);
+    if (url.startsWith('https://mine.example')) throw new TypeError('down');
+    return { ok: true, status: 200, json: async () => info };
+  };
+  await connect(['https://mine.example', 'https://pivot.example'], { readToken: 'secret', tokenFor: 'https://mine.example/', fetchFn });
+  assert.deepEqual(seen, [['mine.example', 'Bearer secret'], ['pivot.example', undefined]]);
+  seen.length = 0;
+  await connect(['https://pivot.example'], { readToken: 'secret', fetchFn });
+  assert.deepEqual(seen, [['pivot.example', undefined]], 'no archive of its own: sent nowhere');
+  seen.length = 0;
+  await connect(['https://pivot.example'], { readToken: 'secret', tokenFor: 'not a url', fetchFn });
+  assert.deepEqual(seen, [['pivot.example', undefined]]);
 });
 
 import { readRegistry, onChainArchives } from './chain.js';

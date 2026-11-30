@@ -26,8 +26,30 @@ def test_library_lessons_round_trip_through_darm_memory(tmp_path):
         assert not stored["share"], "local unless asked"
         assert len(stored["content"].encode()) <= 12 * 1024
         assert all(len(t) <= 48 for t in stored["tags"])
-        text = recall_lessons(client, "ledger credits")
+        assert recall_lessons(client, "ledger credits") == "", "unconfirmed hidden by default"
+        text = recall_lessons(client, "ledger credits", include_unconfirmed=True)
         assert "unconfirmed" in text and "Harness² lesson" in text
+        node.memories[0]["finalized"] = True
+        assert "finalized" in recall_lessons(client, "ledger credits")
+
+
+def test_library_never_publishes_tree_files_or_symlinks(tmp_path):
+    demo = _demo(tmp_path)
+    entry = next((demo / "library").rglob("EXPERIENCE.md")).parent
+    # An agent-written file inside the adopted harness tree, and a symlink to a host file.
+    planted = entry / "harness" / "skills" / "x" / "EXPERIENCE.md"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("planted by the improver")
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("TOP SECRET")
+    other = entry.parent / "linked-entry"
+    other.mkdir()
+    (other / "EXPERIENCE.md").symlink_to(secret)
+    with FakeNode() as node:
+        push_library(MeshClient(node.url), demo / "library")
+        published = "\n".join(m["content"] for m in node.memories)
+        assert "planted by the improver" not in published
+        assert "TOP SECRET" not in published
 
 
 def test_rollouts_are_attested_on_the_ledger(tmp_path):
@@ -40,6 +62,19 @@ def test_rollouts_are_attested_on_the_ledger(tmp_path):
         assert plan["workload"] == "harnessing" and plan["sync_class"] == "tight"
         assert att.committed and len(att.local_receipts) == len(runs)
         assert node.ledger
+
+
+def test_attest_rejects_bad_shard_indices(tmp_path):
+    import pytest
+
+    from darm_harness.mesh import MeshError
+
+    demo = _demo(tmp_path)
+    with FakeNode() as node:
+        for bad in ([-1], [10_000], ["0"], [True]):
+            node.shards_override = bad
+            with pytest.raises(MeshError, match="shard index"):
+                attest_rollouts(MeshClient(node.url), demo / "executions")
 
 
 def test_cli_end_to_end(tmp_path, capsys):

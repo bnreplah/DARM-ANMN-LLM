@@ -121,17 +121,29 @@ def push_library(
     return ids
 
 
-def recall_lessons(client: MeshClient, query: str, *, limit: int = 5) -> str:
-    """Recalled lessons as one markdown block of untrusted data."""
+def recall_lessons(
+    client: MeshClient, query: str, *, limit: int = 5, include_unconfirmed: bool = False
+) -> str:
+    """Recalled lessons as one markdown block of untrusted data.
+
+    By default only ledger-finalized lessons are returned: an unconfirmed
+    lesson is one node's unreviewed text, and the guidance it lands in steers
+    an improver agent that has tools. ``include_unconfirmed`` opts in.
+    """
+    limit = max(1, min(limit, 20))
     res = client.tool(
         "darm_memory_search",
-        {"query": clean_text(query, 2_000), "namespace": NAMESPACE, "limit": max(1, min(limit, 20))},
+        {"query": clean_text(query, 2_000), "namespace": NAMESPACE, "limit": 20},
     )
     parts = []
     hits = res.get("hits", [])
     for hit in hits if isinstance(hits, list) else []:
         if not isinstance(hit, dict):
             continue
+        if not hit.get("finalized") and not include_unconfirmed:
+            continue
+        if len(parts) >= limit:
+            break
         status = "finalized" if hit.get("finalized") else "unconfirmed"
         author = str(hit.get("author", ""))[:16]
         body = clean_text(str(hit.get("content", "")), 4_000)

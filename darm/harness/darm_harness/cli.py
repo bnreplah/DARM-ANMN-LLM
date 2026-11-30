@@ -144,7 +144,9 @@ def cmd_tower(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     stack = seed_stack(args.depth)
     if args.recall:
-        stack[0] = with_lessons(stack[0], recall_lessons(client, f"{args.bench} {args.domain}"))
+        lessons = recall_lessons(client, f"{args.bench} {args.domain}",
+                                 include_unconfirmed=args.include_unconfirmed)
+        stack[0] = with_lessons(stack[0], lessons)
     tower = Tower(
         adapter=adapter,
         improver=Proposer(adapter.spec.channels["proposer"], audit_dir=out / "audit"),
@@ -167,7 +169,8 @@ def cmd_sync(args) -> int:
 def cmd_recall(args) -> int:
     from .library import recall_lessons
 
-    text = recall_lessons(_client(args), args.query, limit=args.limit)
+    text = recall_lessons(_client(args), args.query, limit=args.limit,
+                          include_unconfirmed=args.include_unconfirmed)
     if args.out:
         _write_new(Path(args.out), text + "\n", args.force)
     else:
@@ -225,7 +228,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-tasks", type=_count(1), default=2)
     s.add_argument("--max-rollouts", type=_count(1), default=200)
     s.add_argument("--candidates", type=_count(0), default=1, help="meta proposals per level")
-    s.add_argument("--recall", action="store_true", help="seed with lessons from DARM memory")
+    s.add_argument("--recall", action="store_true",
+                   help="seed with ledger-finalized lessons from DARM memory")
+    s.add_argument("--include-unconfirmed", action="store_true",
+                   help="with --recall, also use unconfirmed lessons (untrusted)")
     s.set_defaults(fn=cmd_tower)
 
     s = sub.add_parser("sync", help="store a harness² library's lessons in DARM memory")
@@ -237,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("recall", help="recall harness lessons from DARM memory")
     s.add_argument("--query", required=True)
     s.add_argument("--limit", type=_count(1), default=5)
+    s.add_argument("--include-unconfirmed", action="store_true",
+                   help="also return lessons not yet finalized on the ledger (untrusted)")
     s.add_argument("--out")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_recall)

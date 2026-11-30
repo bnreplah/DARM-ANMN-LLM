@@ -111,7 +111,7 @@ def attest_rollouts(
     for a in assignments:
         shard = a.get("shard") if isinstance(a, dict) else None
         if type(shard) is not int or not 0 <= shard < len(inputs):
-            raise MeshError(f"compute plan returned a bad assignment: {a!r:.200}")
+            raise MeshError(f"compute plan returned an invalid shard index in {a!r:.200}")
         if str(a.get("worker")) != me:
             att.remote.append({"shard": shard, "run": ids[shard], "worker": a.get("worker"),
                                "mesh_peer": a.get("mesh_peer"), "device": a.get("device")})

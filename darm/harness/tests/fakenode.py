@@ -69,15 +69,17 @@ class FakeNode:
         if name == "darm_memory_search":
             hits = [m for m in self.memories if m.get("namespace") == args.get("namespace")]
             return {"hits": [{"id": m["id"], "content": m["content"], "author": NODE_ID,
-                              "finalized": False} for m in hits[: args.get("limit", 5)]]}
+                              "finalized": m.get("finalized", False)}
+                             for m in hits[: args.get("limit", 5)]]}
         if name == "darm_memory_outcome":
             return {"ok": True}
         if name == "darm_compute_plan":
             job = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
             self.plan = {"job": job, "inputs": args["inputs"]}
+            shards = getattr(self, "shards_override", None) or range(len(args["inputs"]))
             return {"job": job, "assignments": [
                 {"shard": i, "replica": 0, "worker": NODE_ID, "device": "cpu", "backend": "cpu"}
-                for i in range(len(args["inputs"]))]}
+                for i in shards]}
         if name == "darm_compute_receipt":
             return {"receipt": dict(args, worker=NODE_ID), "signature": "ed25519:" + "00" * 64}
         if name == "darm_compute_tally":

@@ -78,7 +78,7 @@ async function start() {
     return;
   }
   try {
-    const result = await connect(candidates, { readToken: settings.readToken });
+    const result = await connect(candidates, { readToken: settings.readToken, tokenFor: settings.archive || null });
     network = result.network;
     archive = result.archive;
     status(`Connected to ${network.chain}.`, 'ok');
