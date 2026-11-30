@@ -18,6 +18,7 @@ on:
       - darm/ann/monitor/**
       - darm/ann/companion/**
       - darm/ann/join/**
+      - darm/ann/site/**
       - .github/workflows/darm-ann-pages.yml
   workflow_dispatch:
 
@@ -40,7 +41,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - run: node --test darm/ann/monitor/model.test.js
+      - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
       - run: node --test darm/ann/join/kit.test.js
       - name: companion tests
         working-directory: darm/ann/companion
@@ -70,6 +71,11 @@ jobs:
             '{archive: ($nodes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (.[0] // ""))}' \
             > _site/companion/config.json
           cp _site/config.json _site/join/config.json
+          # Site-wide 404 that routes visitors to the join page. The base path
+          # is the repository name (project Pages live under /<repo>/).
+          base="/${GITHUB_REPOSITORY#*/}/"
+          case "$base" in */*/*/*|*[!A-Za-z0-9._/-]*) echo "unexpected repository name" >&2; exit 1;; esac
+          sed "s|__BASE__|${base}|g" darm/ann/site/404.html > _site/404.html
           cat _site/config.json _site/companion/config.json
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0

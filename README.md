@@ -1,5 +1,12 @@
 <h1 align="center">DARM-ANN-LLM</h1>
 
+<p align="center">
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/join/"><b>Join the network</b></a> ·
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/">Node monitor</a> ·
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/companion/">Phone app</a> ·
+  <a href="darm/docs/QUICKSTART.md">Quickstart</a>
+</p>
+
 **DARM-ANN-LLM** is [mesh-llm](#mesh-llm) with the DARM-ANN (Distributed
 Agentic Resilient Memory over Artificial Neural Networks) framework built in.
 Every node keeps pooling GPUs and serving one OpenAI-compatible API, and also:

@@ -1,5 +1,10 @@
 # DARM-ANN-LLM quickstart: standalone, bring-your-own model/token, resources
 
+> **Fastest way in:** open the [join page](https://bnreplah.github.io/DARM-ANMN-LLM/join/)
+> on the device you want to connect. It builds a starter kit (settings plus a
+> join script that creates your identity key locally) for phones, laptops,
+> edge boxes and servers.
+
 DARM-ANN-LLM is usable out of the box three ways, from a single laptop up to a
 small distributed mesh:
 
