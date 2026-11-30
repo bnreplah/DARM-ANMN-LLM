@@ -227,7 +227,20 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _require_harness2() -> None:
+    try:
+        import harness2  # noqa: F401
+    except ImportError:
+        raise SystemExit(
+            "darm-harness needs the vendored Harness² from this repository:\n"
+            "  pip install -e darm/harness2 -e darm/harness\n"
+            "(never `pip install harness2` from an index: that name is not published "
+            "by the Harness² authors)"
+        ) from None
+
+
 def main(argv=None) -> int:
+    _require_harness2()
     args = build_parser().parse_args(argv)
     try:
         return int(args.fn(args) or 0)

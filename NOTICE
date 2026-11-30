@@ -15,8 +15,9 @@ LICENSE), with the following components under their own licenses:
   Open World", Google LLC). Licensed under the Apache License, Version 2.0
   (darm/harness2/LICENSE); its bundled benchmark runners keep their own
   licenses under darm/harness2/third_party/. Only two unreferenced media
-  files (assets/logo.png, assets/harness2-video.mp4) were left out; nothing
-  else was changed. See darm/UPSTREAM.md.
+  files (assets/logo.png, assets/harness2-video.mp4) were left out, and one
+  security pin was raised (litellm in the optional "bridge" extra). See
+  darm/UPSTREAM.md.
 
 - darm-harness (darm/harness/), the integration of Harness² with DARM-ANN,
   licensed under the MIT License like the other DARM-ANN components.

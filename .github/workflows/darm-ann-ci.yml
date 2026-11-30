@@ -37,10 +37,10 @@ jobs:
       - name: install (standard library only, plus the vendored Harness²)
         run: |
           python -m venv .venv
-          .venv/bin/pip install --disable-pip-version-check -q -e 'darm/harness2[render]' -e darm/harness pytest==8.4.2 ruff==0.14.8
+          .venv/bin/pip install --disable-pip-version-check -q -e 'darm/harness2[render]' -e darm/harness pytest==9.0.3 ruff==0.14.8
       - name: lint
         run: .venv/bin/ruff check darm/harness
-      - name: Harness² upstream tests (vendored, unmodified)
+      - name: Harness² upstream tests (vendored)
         working-directory: darm/harness2
         run: ../../.venv/bin/python -m pytest -q
       - name: darm-harness tests

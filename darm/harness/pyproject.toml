@@ -9,10 +9,13 @@ description = "Harness² built into DARM-ANN-LLM: recursive harnessing (harness^
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12,<3.14"
-# Standard library only. Harness² (vendored at ../harness2, Apache-2.0) is the
-# one dependency; install it from the same checkout:
-#   uv pip install -e ../harness2 -e .
-dependencies = ["harness2==0.1.0"]
+# Standard library only, plus Harness² vendored at ../harness2 (Apache-2.0).
+# Harness² is deliberately NOT declared here: the name "harness2" is not
+# published on PyPI, so declaring it would let a resolver fetch whatever
+# package someone registers under that name (dependency confusion). Install
+# both from this checkout:
+#   pip install -e darm/harness2 -e darm/harness
+dependencies = []
 
 [project.scripts]
 darm-harness = "darm_harness.cli:main"

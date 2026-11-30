@@ -41,7 +41,9 @@ python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e 'darm/harness2[render]' -e darm/harness
 ```
 
-Standard library only, plus the vendored Harness². Model-backed benchmark
+Standard library only, plus the vendored Harness². Always install Harness²
+from this checkout as shown, never `pip install harness2` from a package
+index: that name is not published by its authors (dependency-confusion risk). Model-backed benchmark
 runs additionally need what [Harness² setup](../harness2/docs/SETUP.md) lists
 (Node.js 20+, OpenCode, the benchmark dependencies; Docker for WorkBuddy).
 
@@ -95,4 +97,6 @@ work, add it to its workloads: `DARM_WORKLOADS=inference,embedding,harnessing`.
 | Without ground truth, the default tower score (`AdoptionScorer`) is a proxy: it shows the process worked, not that the harness is better. | For benchmarks, score with the benchmark judge (`harness2-judge`) on a held-out split; programmatically pass a `scorer=`. |
 | Shards assigned to other nodes need those nodes to re-run them; automatic shard dispatch over `darm.v1` is not built yet. | Attest local work with the default `sync_class=tight`; for cross-checking, run the same tasks on another node and compare fingerprints. |
 | Recalled lessons and meta-model output are untrusted text. | They are only ever given to models as data, labelled untrusted, cleaned and capped, never executed. Rollouts execute harness scripts: run benchmarks in harness²'s sandboxed substrates / containers, never on a node holding validator keys. |
+| Harness²'s Codex `bridge` (`harness2-bridge`) gives every client its master key; bound to `0.0.0.0` for WorkBuddy containers, code running in those containers can use the proxy's cloud credentials. | Keep the bridge on `127.0.0.1` unless you need containers; when you do, run it on a dedicated host/network with throwaway credentials. Prefer pointing Codex at the mesh (`darm-harness env` sets `HARNESS2_CODEX_BASE_URL`), which needs no cloud key. |
+| WorkBuddy-Bench's runner (`darm/harness2/third_party/wb_runner`) carries Tencent's own, non-OSI license, which excludes use in the EU. | Use JobBench or LAB instead if that license does not fit you; have it reviewed before redistributing builds that include it. |
 | Harness² benchmark data (JobBench, LAB, WorkBuddy) is downloaded from upstream repositories at setup time. | `harness2-setup <bench>` pins exact commits (see `darm/harness2/dependencies/PINNED.md`); review and run it on a machine with network access. |

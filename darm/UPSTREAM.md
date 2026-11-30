@@ -53,7 +53,7 @@ cargo test -p darm-mesh-plugin && cargo check -p mesh-llm-host-runtime
 | Commit | `6868817` (`fix(jobbench): note in the trajectory when a rollout exits non-zero (#122)`) |
 | License | Apache-2.0 (Google LLC), kept at `darm/harness2/LICENSE` |
 | Omitted | `assets/logo.png`, `assets/harness2-video.mp4` (unreferenced media, 5.4 MB) |
-| Local changes | none; integration lives in `darm/harness/` |
+| Local changes | `pyproject.toml`: the optional `bridge` extra pins `litellm[proxy]==1.109.0` instead of `1.95.0` (GHSA-3cv6-jpf6-8222, GHSA-7hp6-4w63-5g45 and transitive `cryptography` advisories; 1.109.0 audits clean). Everything else unchanged; integration lives in `darm/harness/` |
 
 Its upstream test suite runs unmodified in CI (`darm-ann-ci.yml`, job
 `harness`). To sync a newer commit:
@@ -65,4 +65,5 @@ rm -f darm/harness2/assets/logo.png darm/harness2/assets/harness2-video.mp4
 (cd darm/harness && python -m pytest -q tests)  # integration tests
 ```
 
-then update the commit above and in `NOTICE`.
+then update the commit above and in `NOTICE`, and re-apply the local changes
+listed in the table unless upstream already includes them.
