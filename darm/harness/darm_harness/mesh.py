@@ -25,6 +25,7 @@ import json
 import os
 import re
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,8 +34,9 @@ from typing import Any
 
 DEFAULT_URL = "http://127.0.0.1:9337"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-OPERATION = re.compile(r"^darm_[a-z][a-z_]{0,47}$")
-MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+OPERATION = re.compile(r"^darm_[a-z][a-z_]{0,47}\Z")
+MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 class MeshError(RuntimeError):
@@ -125,11 +127,19 @@ class MeshClient:
             req.add_header("Content-Type", "application/json")
         if self._token:
             req.add_header("Authorization", f"Bearer {self._token}")
+        deadline = time.monotonic() + self.timeout
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                raw = b""
+                while len(raw) <= MAX_RESPONSE_BYTES:  # a total deadline, not just per read
+                    chunk = resp.read1(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"response not complete within {self.timeout}s")
         except urllib.error.HTTPError as e:
-            detail = e.read(2048).decode("utf-8", "replace")
+            detail = _UNPRINTABLE.sub(" ", e.read(2048).decode("utf-8", "replace"))[:500]
             raise MeshError(f"{method} {path}: HTTP {e.code}: {detail}") from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise MeshError(f"{method} {path}: {e}") from None
@@ -145,7 +155,10 @@ class MeshClient:
     def models(self) -> list[str]:
         """Model ids the mesh serves (concrete models plus virtual ones like ``darm``)."""
         body = self._request("GET", "/v1/models")
-        ids = [m.get("id") for m in body.get("data", []) if isinstance(m, dict)]
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            raise MeshError("GET /v1/models: response has no model list")
+        ids = [m.get("id") for m in data if isinstance(m, dict)]
         return sorted({i for i in ids if isinstance(i, str) and MODEL_ID.match(i)})
 
     def chat(self, model: str, messages: list[dict], **params: Any) -> str:
@@ -169,4 +182,7 @@ class MeshClient:
     def tool(self, name: str, args: dict | None = None) -> Any:
         if not OPERATION.match(name):
             raise MeshError(f"refusing to call non-DARM operation {name!r}")
-        return self._request("POST", f"/api/plugins/{self.plugin}/tools/{name}", args or {})
+        body = self._request("POST", f"/api/plugins/{self.plugin}/tools/{name}", args or {})
+        if not isinstance(body, dict):
+            raise MeshError(f"{name}: expected a JSON object, got {type(body).__name__}")
+        return body

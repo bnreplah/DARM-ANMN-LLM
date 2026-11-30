@@ -47,16 +47,25 @@ def tree_fingerprint(harness_dir: Path) -> str:
 def library_entries(library_root: Path) -> list[dict]:
     """Every adopted-harness entry under a harness² library root."""
     out = []
-    for exp in sorted(Path(library_root).rglob("EXPERIENCE.md")):
+    root = Path(library_root)
+    for exp in sorted(root.rglob("EXPERIENCE.md")):
         entry = exp.parent
-        rel = entry.relative_to(library_root).parts
+        rel = entry.relative_to(root).parts
+        # Only harness²'s own entries: never a symlink (could point anywhere), and never a file
+        # inside an adopted harness tree (model-authored), i.e. below another entry.
+        if exp.is_symlink() or not exp.is_file() or entry.parent.name != "harnesses" or any(
+            (root.joinpath(*rel[:i]) / "EXPERIENCE.md").exists() for i in range(1, len(rel))
+        ):
+            continue
+        with exp.open("rb") as f:
+            experience = f.read(4 * MAX_CONTENT).decode("utf-8", "replace")
         harness = entry / "harness"
         out.append(
             {
                 "task": entry.name,
                 "domain": rel[-3] if len(rel) >= 3 else "",
                 "mode": rel[0] if rel else "",
-                "experience": exp.read_text(encoding="utf-8", errors="replace"),
+                "experience": experience,
                 "fingerprint": tree_fingerprint(harness) if harness.is_dir() else "",
             }
         )
@@ -72,6 +81,8 @@ def push_library(
     state_file: Path | None = None,
 ) -> list[str]:
     """Store new library lessons as DARM memories; returns the new memory ids."""
+    if not Path(library_root).is_dir():
+        raise FileNotFoundError(f"no harness² library at {library_root}")
     state_file = state_file or Path(library_root) / ".darm_pushed.json"
     try:
         pushed = set(json.loads(state_file.read_text(encoding="utf-8")))
@@ -117,7 +128,10 @@ def recall_lessons(client: MeshClient, query: str, *, limit: int = 5) -> str:
         {"query": clean_text(query, 2_000), "namespace": NAMESPACE, "limit": max(1, min(limit, 20))},
     )
     parts = []
-    for hit in res.get("hits", []):
+    hits = res.get("hits", [])
+    for hit in hits if isinstance(hits, list) else []:
+        if not isinstance(hit, dict):
+            continue
         status = "finalized" if hit.get("finalized") else "unconfirmed"
         author = str(hit.get("author", ""))[:16]
         body = clean_text(str(hit.get("content", "")), 4_000)

@@ -20,7 +20,29 @@ from pathlib import Path
 
 from .mesh import MeshClient, MeshError
 from .roles import assign_roles, harness2_env, opencode_provider, shell_exports
-from .tower import MAX_DEPTH, Budget, Guidance, Tower, TowerConfig, seed_stack, with_lessons
+from .tower import (
+    MAX_DEPTH,
+    Budget,
+    BudgetExceeded,
+    Guidance,
+    Tower,
+    TowerConfig,
+    seed_stack,
+    with_lessons,
+)
+
+
+def _count(minimum: int):
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
+        if value < minimum:
+            raise argparse.ArgumentTypeError(f"must be >= {minimum}, got {value}")
+        return value
+
+    return parse
 
 
 def _client(args) -> MeshClient:
@@ -185,8 +207,8 @@ def build_parser() -> argparse.ArgumentParser:
     def tower_args(s, default_depth):
         s.add_argument("--depth", type=int, default=default_depth, choices=range(1, MAX_DEPTH + 1),
                        help="n in harness^(n): levels of recursive harnessing")
-        s.add_argument("--k", type=int, default=1, help="harness² task-level budget per run")
-        s.add_argument("--max-runs", type=int, default=16, help="cap on harness² runs")
+        s.add_argument("--k", type=_count(1), default=1, help="harness² task-level budget per run")
+        s.add_argument("--max-runs", type=_count(1), default=16, help="cap on harness² runs")
         s.add_argument("--output", required=True)
 
     s = sub.add_parser("demo", help="offline harness^(n) demo")
@@ -200,9 +222,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--substrate", default="oc", choices=("oc", "cx"))
     s.add_argument("--split", default="all")
     s.add_argument("--domain", required=True)
-    s.add_argument("--max-tasks", type=int, default=2)
-    s.add_argument("--max-rollouts", type=int, default=200)
-    s.add_argument("--candidates", type=int, default=1, help="meta proposals per level")
+    s.add_argument("--max-tasks", type=_count(1), default=2)
+    s.add_argument("--max-rollouts", type=_count(1), default=200)
+    s.add_argument("--candidates", type=_count(0), default=1, help="meta proposals per level")
     s.add_argument("--recall", action="store_true", help="seed with lessons from DARM memory")
     s.set_defaults(fn=cmd_tower)
 
@@ -214,14 +236,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("recall", help="recall harness lessons from DARM memory")
     s.add_argument("--query", required=True)
-    s.add_argument("--limit", type=int, default=5)
+    s.add_argument("--limit", type=_count(1), default=5)
     s.add_argument("--out")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_recall)
 
     s = sub.add_parser("attest", help="attest rollouts on the ledger (compute pool)")
     s.add_argument("--executions", required=True, help="harness² executions directory")
-    s.add_argument("--redundancy", type=int, default=1)
+    s.add_argument("--redundancy", type=_count(1), default=1)
     s.add_argument("--no-commit", action="store_true")
     s.set_defaults(fn=cmd_attest)
     return p
@@ -244,7 +266,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.fn(args) or 0)
-    except MeshError as e:
+    except (MeshError, BudgetExceeded, ValueError, OSError) as e:  # user/environment errors
         print(f"darm-harness: {e}", file=sys.stderr)
         return 2
 

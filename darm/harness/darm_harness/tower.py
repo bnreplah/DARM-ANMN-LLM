@@ -51,8 +51,9 @@ from harness2.core.schedule import run_domain
 MAX_DEPTH = 4
 MAX_GUIDANCE_BYTES = 16 * 1024
 META_DIR = "darm_meta"
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.md$")
+# C0 (except \t and \n), DEL, C1 and bidi controls
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.md\Z")
 
 
 def clean_text(text: str, limit: int = MAX_GUIDANCE_BYTES) -> str:
@@ -164,12 +165,14 @@ class _CountingAdapter:
     def __init__(self, inner, budget: Budget):
         self._inner = inner
         self._budget = budget
+        self.tripped = False  # harness² swallows per-task errors, so remember the refusal
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
     def execute(self, *args, **kwargs):
         if self._budget.rollouts >= self._budget.max_rollouts:
+            self.tripped = True
             raise BudgetExceeded("rollout budget spent")
         self._budget.rollouts += 1
         return self._inner.execute(*args, **kwargs)
@@ -204,6 +207,7 @@ class LevelReport:
     chosen: str
     score: float
     stopped: str | None = None
+    guided_by: str = ""  # fingerprint of the guidance above (tells nested subtrees apart)
 
 
 @dataclass
@@ -309,6 +313,7 @@ class Tower:
             guidance=stack[0],
             level=1,
         )
+        self._counted.tripped = False
         result = run_domain(
             config.domain,
             list(config.tasks),
@@ -320,6 +325,8 @@ class Tower:
             modes=tuple(config.modes),
             tag=f"t{key}",
         )
+        if self._counted.tripped:  # a truncated run is not a fair score; discard it
+            raise BudgetExceeded(f"rollout budget ({self.budget.max_rollouts}) spent mid-run")
         adopted, summaries = _adopted_harnesses(root / "runs", config.tasks)
         ev = Evaluation(root, list(config.tasks), result, adopted, summaries)
         ev.score = float(self.scorer(ev))
@@ -342,6 +349,8 @@ class Tower:
             candidates=[],
             chosen=best_stack[idx].fingerprint[:12],
             score=best_eval.score,
+            guided_by=hashlib.sha256(
+                "".join(g.fingerprint for g in stack[idx + 1:]).encode()).hexdigest()[:12],
         )
         evidence = self._evidence(best_eval)
         try:

@@ -59,6 +59,9 @@ def assign_roles(models: list[str], *, prefer_darm: bool = True) -> Roles:
 
     improver = pick(solver)
     judge = pick(solver, improver)
+    if judge in (solver, improver) and solver in concrete and len(concrete) == 2:
+        # Two models: let the solver improve its own harness so the judge can be independent.
+        improver, judge = solver, pick(solver)
     selector = pick(solver, improver, judge) if len(concrete) > 2 else judge
     meta = pick(solver, judge) if improver == judge else improver
     return Roles(solver=solver, improver=improver, selector=selector, judge=judge, meta=meta)

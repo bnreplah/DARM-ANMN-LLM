@@ -30,7 +30,7 @@ from pathlib import Path
 from .library import tree_fingerprint
 from .mesh import MeshClient, MeshError
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def rollout_input(run_id: str) -> str:
@@ -105,8 +105,13 @@ def attest_rollouts(
         raise MeshError("compute plan returned no job id")
     me = str(client.tool("darm_status", {}).get("node_id", ""))
     att = Attestation(job=job, shards=len(inputs))
-    for a in plan.get("assignments", []):
-        shard = int(a["shard"])
+    assignments = plan.get("assignments", [])
+    if not isinstance(assignments, list):
+        raise MeshError("compute plan returned no assignment list")
+    for a in assignments:
+        shard = a.get("shard") if isinstance(a, dict) else None
+        if type(shard) is not int or not 0 <= shard < len(inputs):
+            raise MeshError(f"compute plan returned a bad assignment: {a!r:.200}")
         if str(a.get("worker")) != me:
             att.remote.append({"shard": shard, "run": ids[shard], "worker": a.get("worker"),
                                "mesh_peer": a.get("mesh_peer"), "device": a.get("device")})
