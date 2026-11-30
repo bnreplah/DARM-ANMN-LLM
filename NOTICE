@@ -10,6 +10,17 @@ LICENSE), with the following components under their own licenses:
   Version 2.0 (licenses/mesh-llm-Apache-2.0.txt); individual crates declare
   "MIT OR Apache-2.0". Modifications are listed in darm/UPSTREAM.md.
 
+- Harness² (darm/harness2/), vendored from https://github.com/bnreplah/harness2
+  at commit 6868817 (upstream: "Harness²: Recursive Agent Harnessing for an
+  Open World", Google LLC). Licensed under the Apache License, Version 2.0
+  (darm/harness2/LICENSE); its bundled benchmark runners keep their own
+  licenses under darm/harness2/third_party/. Only two unreferenced media
+  files (assets/logo.png, assets/harness2-video.mp4) were left out; nothing
+  else was changed. See darm/UPSTREAM.md.
+
+- darm-harness (darm/harness/), the integration of Harness² with DARM-ANN,
+  licensed under the MIT License like the other DARM-ANN components.
+
 - DARM-ANN crates (darm/crates/) and the legacy proof of concept
   (darm/legacy-poc/), licensed under the MIT License, matching
   https://github.com/bnreplah/DARM-ANN, so the DARM-ANN infrastructure

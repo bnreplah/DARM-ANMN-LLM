@@ -147,6 +147,10 @@ pub enum WorkloadKind {
     Training,
     /// Re-executing another worker's shard to check it.
     Verification,
+    /// Harness² rollouts: executing an agent harness on a task, or probing a
+    /// candidate harness edit (task- and harnessing-level recursion,
+    /// `darm/harness`). Results are verified like any other shard.
+    Harnessing,
 }
 
 impl WorkloadKind {
@@ -157,6 +161,7 @@ impl WorkloadKind {
             Self::Indexing => 3,
             Self::Training => 4,
             Self::Verification => 5,
+            Self::Harnessing => 6,
         }
     }
 
@@ -167,6 +172,7 @@ impl WorkloadKind {
             "indexing" => Self::Indexing,
             "training" => Self::Training,
             "verification" => Self::Verification,
+            "harnessing" | "harness" => Self::Harnessing,
             _ => return None,
         })
     }
@@ -449,6 +455,33 @@ fn system_memory_mb() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_codes_are_stable() {
+        let all = [
+            WorkloadKind::Inference,
+            WorkloadKind::Embedding,
+            WorkloadKind::Indexing,
+            WorkloadKind::Training,
+            WorkloadKind::Verification,
+            WorkloadKind::Harnessing,
+        ];
+        let codes: Vec<u8> = all.iter().map(|w| w.code()).collect();
+        assert_eq!(
+            codes,
+            [1, 2, 3, 4, 5, 6],
+            "codes are signed; never renumber"
+        );
+        assert_eq!(
+            WorkloadKind::parse("Harnessing"),
+            Some(WorkloadKind::Harnessing)
+        );
+        assert_eq!(
+            WorkloadKind::parse("harness"),
+            Some(WorkloadKind::Harnessing)
+        );
+        assert_eq!(WorkloadKind::parse("mining"), None);
+    }
 
     #[test]
     fn parses_gpu_specs_strictly() {

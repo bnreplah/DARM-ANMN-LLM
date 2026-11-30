@@ -6,7 +6,7 @@
 // typo cannot inject shell.
 
 export const FORM_FACTORS = ['server', 'desktop', 'laptop', 'phone', 'tablet', 'edge'];
-export const WORKLOADS = ['inference', 'embedding', 'indexing', 'training', 'verification'];
+export const WORKLOADS = ['inference', 'embedding', 'indexing', 'training', 'verification', 'harnessing'];
 const HEX64 = /^[0-9a-f]{64}$/;
 const CHAIN = /^[A-Za-z0-9._-]{1,64}$/;
 const FEATURE = /^[a-z][a-z0-9-]{0,31}$/;

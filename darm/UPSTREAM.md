@@ -44,3 +44,25 @@ mv .github/CODEOWNERS .github/FUNDING.yml .github/auto_assign.yml darm/upstream/
 # re-apply the local changes listed above (they are small), update REV here,
 cargo test -p darm-mesh-plugin && cargo check -p mesh-llm-host-runtime
 ```
+
+## Harness² (`darm/harness2/`)
+
+| | |
+|---|---|
+| Source | https://github.com/bnreplah/harness2 |
+| Commit | `6868817` (`fix(jobbench): note in the trajectory when a rollout exits non-zero (#122)`) |
+| License | Apache-2.0 (Google LLC), kept at `darm/harness2/LICENSE` |
+| Omitted | `assets/logo.png`, `assets/harness2-video.mp4` (unreferenced media, 5.4 MB) |
+| Local changes | none; integration lives in `darm/harness/` |
+
+Its upstream test suite runs unmodified in CI (`darm-ann-ci.yml`, job
+`harness`). To sync a newer commit:
+
+```bash
+git -C /path/to/harness2 archive <rev> | tar -x -C darm/harness2
+rm -f darm/harness2/assets/logo.png darm/harness2/assets/harness2-video.mp4
+(cd darm/harness2 && python -m pytest -q)       # upstream tests
+(cd darm/harness && python -m pytest -q tests)  # integration tests
+```
+
+then update the commit above and in `NOTICE`.

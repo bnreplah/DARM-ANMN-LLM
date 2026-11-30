@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "darm-harness"
+version = "0.1.0"
+description = "Harness² built into DARM-ANN-LLM: recursive harnessing (harness^n) over the mesh's multi-model distributed compute, with lessons kept in DARM memory and work attested on the ledger"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.14"
+# Standard library only. Harness² (vendored at ../harness2, Apache-2.0) is the
+# one dependency; install it from the same checkout:
+#   uv pip install -e ../harness2 -e .
+dependencies = ["harness2==0.1.0"]
+
+[project.scripts]
+darm-harness = "darm_harness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["darm_harness*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]

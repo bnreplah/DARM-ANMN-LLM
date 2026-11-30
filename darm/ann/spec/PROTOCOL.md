@@ -458,7 +458,7 @@ Enum codes used below:
 | backend | 1 cpu, 2 cuda, 3 rocm, 4 metal, 5 vulkan, 6 other |
 | form factor | 1 server, 2 desktop, 3 laptop, 4 phone, 5 tablet, 6 edge |
 | thermal | 0 nominal, 1 fair, 2 serious, 3 critical |
-| workload | 1 inference, 2 embedding, 3 indexing, 4 training, 5 verification |
+| workload | 1 inference, 2 embedding, 3 indexing, 4 training, 5 verification, 6 harnessing (Harness² rollouts and probes, `darm/harness`) |
 | device preference | 0 any, 1 cpu_only, 2 gpu_only, 3 prefer_gpu, 4 prefer_cpu |
 | sync class | 0 async, 1 block, 2 pipeline, 3 tight (v7.2 §4.5 Locality Doctrine) |
 

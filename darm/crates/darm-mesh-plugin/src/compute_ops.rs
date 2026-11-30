@@ -52,7 +52,7 @@ pub struct ConditionsArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PlanArgs {
-    /// inference | embedding | indexing | training | verification.
+    /// inference | embedding | indexing | training | verification | harnessing.
     pub workload: String,
     /// any | cpu_only | gpu_only | prefer_gpu | prefer_cpu (default any).
     #[serde(default)]

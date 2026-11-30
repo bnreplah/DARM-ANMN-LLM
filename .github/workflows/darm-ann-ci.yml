@@ -1,7 +1,8 @@
 name: DARM-ANN extras CI
 
 # Covers darm/ann: the archive node and device gateway, anchor contracts,
-# node monitor and phone companion.
+# node monitor and phone companion; and darm/harness: Harness² (vendored at
+# darm/harness2) built into DARM-ANN-LLM.
 
 on:
   push:
@@ -22,6 +23,37 @@ env:
   RUSTC_WRAPPER: ""
 
 jobs:
+  harness:
+    name: darm-harness + vendored Harness² (ruff, pytest, harness^n demo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: install (standard library only, plus the vendored Harness²)
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q -e 'darm/harness2[render]' -e darm/harness pytest==8.4.2 ruff==0.14.8
+      - name: lint
+        run: .venv/bin/ruff check darm/harness
+      - name: Harness² upstream tests (vendored, unmodified)
+        working-directory: darm/harness2
+        run: ../../.venv/bin/python -m pytest -q
+      - name: darm-harness tests
+        working-directory: darm/harness
+        run: ../../.venv/bin/python -m pytest -q tests
+      - name: harness^3 offline demo must fix the task only at depth 3
+        run: |
+          set -euo pipefail
+          .venv/bin/darm-harness demo --depth 2 --output "$RUNNER_TEMP/d2" | tee d2.log
+          .venv/bin/darm-harness demo --depth 3 --output "$RUNNER_TEMP/d3" | tee d3.log
+          grep -q 'harness^2: best score 0.000' d2.log
+          grep -q 'harness^3: best score 1.000' d3.log
+
   server:
     name: darm-node (fmt, clippy, test, vectors)
     runs-on: ubuntu-latest
