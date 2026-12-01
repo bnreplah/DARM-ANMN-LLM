@@ -39,7 +39,10 @@ env:
 jobs:
   model-e2e:
     name: real model through a DARM node
-    runs-on: ubuntu-latest
+    # Pinned: the native runtime packaging enforces a glibc floor of 2.39
+    # (Ubuntu 24.04), and `ubuntu-latest` now has a newer glibc, so a runtime
+    # built there is rejected.
+    runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
