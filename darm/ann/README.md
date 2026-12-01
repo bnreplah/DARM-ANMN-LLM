@@ -39,8 +39,8 @@ to the protocol crates in [`../crates`](../crates).
 | [`deploy/`](deploy/) | Hardened Dockerfile and compose stack, Kubernetes manifests (restricted PSA, default-deny NetworkPolicy), systemd unit. |
 | [`monitor/`](monitor/) | Node monitor: a static, read-only page that draws the network's nodes and block activity as a live graph. Deploys to GitHub Pages. |
 | [`companion/`](companion/) | Phone companion: an installable web app (iOS and Android, no developer keys) with its own signed device identity, a locally verified credit wallet and a ledger-audit worker. Deploys to GitHub Pages under `/companion/`. |
-| [`join/`](join/) | Onboarding page: explains DARM-ANN and generates a starter kit (cluster settings plus a join script that creates your identity key locally) for laptops, edge boxes and servers. Deploys to GitHub Pages under `/join/`. |
-| [`scripts/`](scripts/) | Token generation and checkpoint anchoring helpers. |
+| [`join/`](join/) | Onboarding page: explains DARM-ANN, has the detailed setup guide, and generates a starter kit (cluster settings plus a join script that creates your identity key locally) for laptops, edge boxes and servers. Finds the archive from the site's `config.json`. Deploys to GitHub Pages under `/join/`. `kit-cli.mjs` does the same from a terminal: `node join/kit-cli.mjs --site <site URL> --out ./kit`. |
+| [`scripts/`](scripts/) | Token generation, checkpoint anchoring, and `serve-site.sh` (assemble and serve the Pages site locally against your archive). |
 
 The original Python proof of concept stays on the
 [`../legacy-poc/`](../legacy-poc/) directory, with a concept map.
@@ -91,9 +91,15 @@ cp deploy/docker/.env.example deploy/docker/.env   # same chain name and validat
 docker compose -f deploy/docker/docker-compose.yml up --build
 ```
 
-Point mesh nodes at it with `DARM_ARCHIVE_URL=https://archive.example` and
-`DARM_ARCHIVE_TOKEN_FILE=/path/to/write_token`. They mirror finalized blocks
+Point **your own** (operator) nodes at it with
+`DARM_ARCHIVE_URL=https://archive.example` **and**
+`DARM_ARCHIVE_TOKEN_FILE=/path/to/write_token`; both are required, and a node
+with only the URL refuses to start the DARM plugin. They mirror finalized blocks
 and shared memories every 30 seconds; the archive re-verifies all of it.
+
+Nodes that merely *join* your network (the starter kit's audience) must **not**
+get the write token and do not need the archive URL to run: the archive is read
+once, to produce their kit. See [what the archive URL is for](../docs/DEVELOPER-SETUP.md#2-the-archive-url-explained).
 
 ### 3. Anchor on Ethereum (optional)
 

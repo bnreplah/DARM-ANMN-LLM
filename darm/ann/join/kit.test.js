@@ -64,6 +64,18 @@ test('join script stays on this cluster and only sets variables the node reads',
   for (const v of [...vars, 'DARM_DATA_DIR']) assert.ok(config.includes(`"${v}"`), `${v} is read by darm-mesh-plugin`);
 });
 
+test('a generated kit never enables the archive mirror, which needs the operator write token', () => {
+  const env = envFile(validateInfo(info), choices, 'https://a.example.org');
+  // Setting DARM_ARCHIVE_URL without DARM_ARCHIVE_TOKEN_FILE makes the DARM plugin fail
+  // to start (verified against the real mesh-llm binary), and a joiner must not be given
+  // the write token. The URL appears only in a comment, for operators.
+  assert.ok(!/^\s*export DARM_ARCHIVE_(URL|TOKEN_FILE)=/m.test(env), 'no active archive settings');
+  assert.match(env, /^# +export DARM_ARCHIVE_URL='https:\/\/a\.example\.org'$/m);
+  assert.match(env, /WRITE token/);
+  const hostile = envFile(validateInfo(info), choices, 'https://a.example.org/x\nexport DARM_X=1');
+  assert.ok(!/^export DARM_X=1$/m.test(hostile), 'a newline in the URL cannot escape the comment');
+});
+
 import { PROFILES, guessFormFactor, isMobile, validateChoices } from './kit.js';
 import { loadSettings, saveSettings, candidateArchives } from './settings.js';
 import { connect } from './net.js';

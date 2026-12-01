@@ -46,6 +46,33 @@ protocol spec for other implementations) live in the companion repository
 | [`darm-fabric`](crates/darm-fabric) | The fabric shim: one authenticated link carries many workload channels, each with a sync class (`async`, `block`, `pipeline`, `tight`), size limit and rate limit. Strict priority for `tight` traffic with deadlines, weighted sharing for the rest, bounded queues in both directions. Binary tensor streams (`f32` or quantized `i8`) chunked to one frame each and digest-verified. Carrier-agnostic (`Transport` trait; in-process and TCP carriers included) with an I/O-free link state machine. |
 | [`darm-mesh-plugin`](crates/darm-mesh-plugin) | The built-in mesh-llm plugin: `darm` virtual model, gossip on `darm.v1`, ledger block production, MCP/HTTP operations. Registered by `mesh-llm-host-runtime` as an optional in-process built-in. |
 
+## Get started
+
+| I want to... | Go to |
+|---|---|
+| Join a network with my phone, laptop or server | the [join page](https://bnreplah.github.io/DARM-ANMN-LLM/join/): it finds the network, builds your starter kit and has the setup steps |
+| Build it, run a network on one machine, publish the site, run every test | [`docs/DEVELOPER-SETUP.md`](docs/DEVELOPER-SETUP.md) |
+| Run one node with my own model or API key | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) |
+| Understand the archive URL | below, and [DEVELOPER-SETUP section 2](docs/DEVELOPER-SETUP.md#2-the-archive-url-explained) |
+
+### What the archive URL is, and how a node is added
+
+An **archive** is a `darm-node` server: a verifying, non-voting copy of one chain's
+finalized ledger and shared memories. Its URL is where a new device learns *which
+network it is joining* (`GET /v1/info`: chain name, genesis hash, validators), and
+what the node monitor and phone app read. It is not a login or registration server,
+and a running node does not need it.
+
+The site (monitor, join page, phone app) publishes a `config.json` listing the
+archive URL(s), written by the Pages workflow from the `DARM_MONITOR_NODES`
+repository variable, so visitors never type one; `node darm/ann/join/kit-cli.mjs
+--site <site URL>` does the same from a terminal.
+
+A node is added with no call to any server: it creates its own key, connects to the
+mesh with a join token, and registers itself by signing a `NodeRegistration` ledger
+entry that validators include in a block (needs more than one validator). Only the
+operator's own nodes hold the archive's write token and mirror blocks to it.
+
 ## Harness²: recursive harnessing, built in
 
 [`darm/harness`](harness/README.md) embeds [Harness²](harness2/README.md)
@@ -496,6 +523,7 @@ What it does not do:
 | `MESH_LLM_DARM` | on | `off` to not start the built-in at all. |
 | `DARM_DATA_DIR` | `~/.mesh-llm/darm` | Identity key (0600), ledger and memory logs. Directory is set to 0700. |
 | `DARM_CHAIN_NAME` | `darm-local-<node>` | Ledger chain name. All validators of one chain must agree. |
+| `DARM_ARCHIVE_URL` + `DARM_ARCHIVE_TOKEN_FILE` | unset | **Operator nodes only.** Mirror finalized blocks and shared memories to an archive. Both are required together (the plugin refuses to start with only the URL, and logs why); the file holds the archive's write token, mode 0600. Joining nodes leave both unset. |
 | `DARM_VALIDATORS` | this node | Comma-separated DARM node ids (hex Ed25519 keys). More than one enables ledger gossip. |
 | `DARM_TRUSTED_AUTHORS` | none | Node ids whose shared memories may be injected into prompts (validators are trusted too). |
 | `DARM_REMEMBER` | `1` | Remember chat exchanges (locally unless sharing is on). |

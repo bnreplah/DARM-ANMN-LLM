@@ -40,6 +40,14 @@ anchor contract, Docker/Kubernetes, the wire protocol spec) live in
 [`bnreplah/DARM-ANN`](https://github.com/bnreplah/DARM-ANN). Licensing and
 provenance: [`NOTICE`](NOTICE), [`darm/UPSTREAM.md`](darm/UPSTREAM.md).
 
+**Start here:** [join a network](https://bnreplah.github.io/DARM-ANMN-LLM/join/) from any
+device, or follow the [developer setup guide](darm/docs/DEVELOPER-SETUP.md) to build it,
+run a network on one machine (validators, an archive, the monitor and join site) and run
+every test suite. In short: a node is a `mesh-llm` with DARM built in; the **archive**
+(`darm-node`) is a verifying copy of the network that new devices read to learn which
+network they are joining (it is not a login server, and a running node does not need it);
+and the published site finds the archive for you from its `config.json`.
+
 ```bash
 mesh-llm serve --model Qwen3-8B-Q4_K_M   # private mesh; DARM is on by default (MESH_LLM_DARM=off to disable)
 curl http://localhost:9337/v1/chat/completions -H 'Content-Type: application/json' \

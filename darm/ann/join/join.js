@@ -162,3 +162,18 @@ $('reset').addEventListener('click', () => {
   $('remember').checked = saved.remember;
   start();
 })();
+
+// A link to a collapsed guide section (for example "What is the archive URL?") should open it:
+// browsers scroll to a <details> that is itself the target but leave it closed.
+function openLinkedSection() {
+  let id = '';
+  try {
+    id = decodeURIComponent(location.hash.slice(1));
+  } catch {
+    return;
+  }
+  const target = id ? document.getElementById(id) : null;
+  if (target instanceof HTMLDetailsElement) target.open = true;
+}
+addEventListener('hashchange', openLinkedSection);
+openLinkedSection();

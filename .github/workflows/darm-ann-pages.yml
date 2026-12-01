@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: 22
       - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
-      - run: node --test darm/ann/join/kit.test.js
+      - run: node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js
       - name: companion tests
         working-directory: darm/ann/companion
         run: node --test test/*.test.js

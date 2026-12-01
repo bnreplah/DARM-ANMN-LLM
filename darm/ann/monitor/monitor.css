@@ -100,3 +100,5 @@ header a, header button { pointer-events: auto; }
 }
 .cta:hover, .cta:focus-visible { background: var(--white); outline: 2px solid var(--cyan); outline-offset: 2px; }
 #alone a { color: var(--cyan); }
+.hint { color: var(--dim); font-size: 12px; margin: 0 0 6px; }
+.hint a { color: var(--cyan); }

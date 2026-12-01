@@ -20,7 +20,11 @@ pub struct ArchiveMirror {
 impl ArchiveMirror {
     pub fn new(base: String, token_file: Option<&Path>) -> anyhow::Result<Self> {
         let Some(token_file) = token_file else {
-            bail!("DARM_ARCHIVE_URL is set but DARM_ARCHIVE_TOKEN_FILE is not");
+            bail!(
+                "DARM_ARCHIVE_URL is set but DARM_ARCHIVE_TOKEN_FILE is not: mirroring to an \
+                 archive needs the archive's write token. Joining nodes do not need \
+                 DARM_ARCHIVE_URL at all (unset it); operators set both"
+            );
         };
         let token = std::fs::read_to_string(token_file)
             .with_context(|| format!("reading {}", token_file.display()))?
@@ -114,5 +118,32 @@ impl ArchiveMirror {
                 Err(error) => tracing::warn!(%error, "darm archive mirror failed"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mirror_without_a_token_explains_what_to_do() {
+        let error = ArchiveMirror::new("https://archive.example".into(), None)
+            .err()
+            .expect("no token file is refused")
+            .to_string();
+        assert!(error.contains("DARM_ARCHIVE_TOKEN_FILE"), "{error}");
+        assert!(error.contains("unset it"), "{error}");
+    }
+
+    #[test]
+    fn a_short_token_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t");
+        std::fs::write(&file, "short").unwrap();
+        let error = ArchiveMirror::new("https://archive.example".into(), Some(&file))
+            .err()
+            .expect("short token is refused")
+            .to_string();
+        assert!(error.contains("32 characters"), "{error}");
     }
 }
