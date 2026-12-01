@@ -25,6 +25,12 @@ use std::collections::HashMap;
 
 const ANNOUNCE_INTERVAL_MS: u64 = 30_000;
 const ROUND_TIMEOUT_MS: u64 = 10_000;
+/// While a height is stuck, pending entries are offered again this often: an
+/// entry is gossiped once, so a peer whose session was not up yet would
+/// otherwise never see it and could not validate blocks that include it.
+const REBROADCAST_MS: u64 = 5_000;
+/// Most pending entries offered at once; bounds the traffic a stall causes.
+const MAX_REBROADCAST_ENTRIES: usize = 32;
 const MEMORIES_PER_PUSH: usize = 24;
 const MAX_REQUEST_IDS: usize = 64;
 const REPLICATION_COOLDOWN_MS: u64 = 60 * 60 * 1_000;
@@ -89,6 +95,7 @@ pub struct DarmNode {
     round: u32,
     proposed_at: Option<(u64, u32)>,
     last_progress_ms: u64,
+    last_rebroadcast_ms: u64,
     last_announce_ms: u64,
     window: Window,
     in_flight: u32,
@@ -186,6 +193,7 @@ impl DarmNode {
             round: 0,
             proposed_at: None,
             last_progress_ms: now_ms,
+            last_rebroadcast_ms: now_ms,
             last_announce_ms: 0,
             window: Window::default(),
             in_flight: 0,
@@ -326,6 +334,24 @@ impl DarmNode {
     }
 
     /// Ledger gossip is on when the chain has more than one validator.
+    /// Whether this node can reach a quorum of validators right now (itself
+    /// included), judged by the sessions it has established with them.
+    ///
+    /// A vote is spent the moment it is cast. A validator that proposes or
+    /// votes before it can reach a quorum can spend its vote on a block the
+    /// others never see, and with three validators the votes then split with
+    /// no way back. So proposing, voting and the round timer all wait for this.
+    /// Where it cannot be judged (a single validator, no ledger gossip, or
+    /// sessions switched off) there is nothing to wait for.
+    pub(crate) fn quorum_reachable(&self) -> bool {
+        if !self.ledger_gossip() || !self.sessions.enabled() {
+            return true;
+        }
+        let mut reachable = self.sessions.proven_peers();
+        reachable.push(self.node_id());
+        self.ledger.validators().has_quorum(reachable.iter())
+    }
+
     pub fn ledger_gossip(&self) -> bool {
         self.ledger.validators().len() > 1 && self.mesh_allows_gossip()
     }
@@ -659,6 +685,9 @@ impl DarmNode {
                 Ok(mut messages) => out.append(&mut messages),
                 Err(error) => tracing::debug!(%error, "darm round timer failed"),
             }
+        } else if !self.quorum_reachable() {
+            // Rounds only count time a quorum could have acted in.
+            self.last_progress_ms = now_ms;
         } else if self.ledger.pending_len() > 0
             && now_ms.saturating_sub(self.last_progress_ms)
                 > ROUND_TIMEOUT_MS.saturating_mul(u64::from(self.round) + 1)
@@ -666,6 +695,10 @@ impl DarmNode {
             self.round = self.round.saturating_add(1);
             self.last_progress_ms = now_ms;
         }
+        if !self.locking() {
+            out.append(&mut self.vote_for_held_candidate());
+        }
+        out.append(&mut self.rebroadcast_stalled_entries(now_ms));
         out.append(&mut self.adaptive_tick(now_ms));
         let tuning = self.sessions.local_tuning();
         if self.memory_gossip()
@@ -680,6 +713,58 @@ impl DarmNode {
             }
         }
         self.finalize(out, now_ms)
+    }
+
+    /// Offer pending entries again while a height is stuck (both consensus
+    /// modes), so a validator that missed them can include and validate them.
+    fn rebroadcast_stalled_entries(&mut self, now_ms: u64) -> Vec<Outbound> {
+        if !self.ledger_gossip()
+            || self.ledger.pending_len() == 0
+            || now_ms.saturating_sub(self.last_progress_ms) < REBROADCAST_MS
+            || now_ms.saturating_sub(self.last_rebroadcast_ms) < REBROADCAST_MS
+        {
+            return Vec::new();
+        }
+        self.last_rebroadcast_ms = now_ms;
+        self.ledger
+            .pending_entries(MAX_REBROADCAST_ENTRIES)
+            .into_iter()
+            .map(|entry| Outbound::broadcast(Wire::LedgerEntry { entry }))
+            .collect()
+    }
+
+    /// A candidate arrived while this node could not yet reach a quorum, so it
+    /// was stored but not voted for. Vote for the lowest-round one as soon as
+    /// a quorum is reachable. Does nothing once this node has voted.
+    fn vote_for_held_candidate(&mut self) -> Vec<Outbound> {
+        let next = self.ledger.height() + 1;
+        if !self.ledger.is_validator(&self.node_id())
+            || self.ledger.has_voted_at(next)
+            || !self.quorum_reachable()
+        {
+            return Vec::new();
+        }
+        let Some(block) = self.ledger.candidates_for_next(1).into_iter().next() else {
+            return Vec::new();
+        };
+        let hash = block.hash();
+        match self.ledger.attest(&self.identity, &hash) {
+            Ok((attestation, _)) => {
+                let _ = self.sync_effects();
+                if self.ledger_gossip() {
+                    vec![Outbound::broadcast(Wire::Attestation {
+                        block_hash: hash,
+                        attestation,
+                    })]
+                } else {
+                    Vec::new()
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "darm held candidate not voted for");
+                Vec::new()
+            }
+        }
     }
 
     /// Compute adverts, pool expiry, session upkeep and request timeouts.

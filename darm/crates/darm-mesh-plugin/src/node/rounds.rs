@@ -47,9 +47,12 @@ impl DarmNode {
         Ok(())
     }
 
-    /// Whether this node may vote (it is a validator) or only observes.
+    /// Whether this node may vote: it is a validator and can reach a quorum.
+    /// Otherwise it only observes. A vote is binding once cast, so a validator
+    /// that cannot yet reach a quorum waits rather than spend votes (and
+    /// rounds) on blocks the others will never see.
     fn votes(&self) -> bool {
-        self.ledger.is_validator(&self.identity.node_id())
+        self.ledger.is_validator(&self.identity.node_id()) && self.quorum_reachable()
     }
 
     pub(super) fn try_propose_round(&mut self, now_ms: u64) -> Result<Vec<Outbound>> {
@@ -134,6 +137,11 @@ impl DarmNode {
     /// run long enough. Later rounds wait longer, so a slow network
     /// eventually gets a round in which messages arrive in time.
     pub(super) fn tick_round_timer(&mut self, now_ms: u64) -> Result<Vec<Outbound>> {
+        if self.ledger.is_validator(&self.identity.node_id()) && !self.quorum_reachable() {
+            // Rounds only count time in which a quorum could have acted.
+            self.round_timer = None;
+            return Ok(Vec::new());
+        }
         let Some(rounds) = self.ledger.locking() else {
             return Ok(Vec::new());
         };

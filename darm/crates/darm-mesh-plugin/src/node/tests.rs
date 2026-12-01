@@ -110,7 +110,12 @@ fn three_validators_converge_over_gossip() {
 
 #[test]
 fn attestations_arriving_before_their_block_still_count() {
-    let config = validator_config(&[1, 2, 3], false);
+    // Plaintext gossip (sessions off) so the messages can be read, and so a
+    // validator has no session information to wait on before it proposes.
+    let config = DarmConfig {
+        sessions: SessionMode::Off,
+        ..validator_config(&[1, 2, 3], false)
+    };
     let mut nodes: Vec<DarmNode> = (1..=3).map(|s| node(s, config.clone())).collect();
     // Registrations everywhere, then find who proposes height 1.
     let mut entries = Vec::new();
@@ -846,6 +851,9 @@ fn locking_votes_are_durable_before_they_are_sent() {
     .node_id();
     let mut config = locking_config(&[1, 2, 3]);
     config.validators.push(me);
+    // Plaintext gossip, so the proposal can be read and a validator has no
+    // session information to wait on before it proposes or votes.
+    config.sessions = SessionMode::Off;
     let persistent = DarmConfig {
         data_dir: Some(dir.path().to_path_buf()),
         ..config.clone()
@@ -1749,4 +1757,130 @@ fn a_proposal_made_before_peers_connect_still_finalizes() {
     for n in &nodes {
         assert!(n.ledger().height() >= 1, "height 1 finalized");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Staggered starts. Real validators come up at different times, and a vote is
+// spent the moment it is cast, so what a validator does before it can reach a
+// quorum matters.
+
+/// A network whose links can be switched on one pair at a time. Peers keep the
+/// same names (`peer{i}`) for the whole test.
+struct Net {
+    up: Vec<Vec<bool>>,
+}
+
+impl Net {
+    fn new(n: usize) -> Self {
+        Self {
+            up: vec![vec![false; n]; n],
+        }
+    }
+
+    fn link(&mut self, nodes: &mut [DarmNode], a: usize, b: usize, now: u64) {
+        self.up[a][b] = true;
+        self.up[b][a] = true;
+        let mut queue = Vec::new();
+        for (x, y) in [(a, b), (b, a)] {
+            queue.extend(
+                nodes[x]
+                    .on_peer_up(&format!("peer{y}"), now)
+                    .into_iter()
+                    .map(|o| (x, o)),
+            );
+        }
+        self.deliver(nodes, queue, now);
+    }
+
+    fn deliver(&self, nodes: &mut [DarmNode], mut queue: Vec<(usize, Outbound)>, now: u64) {
+        let mut steps = 0;
+        while let Some((from, outbound)) = queue.pop() {
+            steps += 1;
+            assert!(steps < 50_000, "gossip did not converge");
+            let targets: Vec<usize> = if outbound.target.is_empty() {
+                (0..nodes.len()).filter(|i| self.up[from][*i]).collect()
+            } else {
+                let i = outbound
+                    .target
+                    .trim_start_matches("peer")
+                    .parse::<usize>()
+                    .unwrap();
+                if self.up[from][i] {
+                    vec![i]
+                } else {
+                    Vec::new()
+                }
+            };
+            for target in targets {
+                let body = serde_json::to_vec(&outbound.message).unwrap();
+                let message = Wire::decode(&body).unwrap();
+                for reply in nodes[target].handle(&format!("peer{from}"), message, now) {
+                    queue.push((target, reply));
+                }
+            }
+        }
+    }
+
+    /// Tick every node in `running` once a second from `from` to `to` seconds.
+    fn run(&self, nodes: &mut [DarmNode], running: &[usize], from: u64, to: u64) {
+        for step in from..to {
+            let now = NOW + step * 1_000;
+            let mut queue = Vec::new();
+            for &i in running {
+                queue.extend(nodes[i].tick(now).into_iter().map(|o| (i, o)));
+            }
+            self.deliver(nodes, queue, now);
+        }
+    }
+}
+
+/// The validator that proposes round 0, and two others.
+fn roles(nodes: &[DarmNode]) -> (usize, usize, usize) {
+    let first = nodes[0].ledger().proposer_for_next(0);
+    let x = nodes.iter().position(|n| n.node_id() == first).unwrap();
+    let others: Vec<usize> = (0..3).filter(|i| *i != x).collect();
+    (x, others[0], others[1])
+}
+
+/// One validator (not the round-0 proposer) runs alone long enough to reach a
+/// round it proposes in, then the other two meet, and only then the loner
+/// joins. Under the one-vote rule the loner has already spent its vote on a
+/// block nobody else saw and the pair has voted for another: with three
+/// validators no block can ever reach a quorum. A validator must not vote or
+/// propose before it can reach a quorum.
+fn a_validator_that_ran_alone_does_not_split_the_vote(consensus: crate::config::ConsensusMode) {
+    let config = DarmConfig {
+        consensus,
+        ..validator_config(&[1, 2, 3], false)
+    };
+    let mut nodes: Vec<DarmNode> = (1..=3).map(|s| node(s, config.clone())).collect();
+    let (x, y, z) = roles(&nodes);
+    let mut net = Net::new(3);
+
+    // y runs alone for two minutes, through every round.
+    net.run(&mut nodes, &[y], 0, 120);
+    // x and z meet and run for a while.
+    net.link(&mut nodes, x, z, NOW + 120_000);
+    net.run(&mut nodes, &[x, z], 120, 150);
+    // The loner finally connects to both.
+    net.link(&mut nodes, y, x, NOW + 150_000);
+    net.link(&mut nodes, y, z, NOW + 150_000);
+    net.run(&mut nodes, &[x, y, z], 150, 330);
+
+    for (i, n) in nodes.iter().enumerate() {
+        assert!(
+            n.ledger().height() >= 1,
+            "validator {i} never finalized height 1"
+        );
+    }
+}
+
+#[test]
+fn one_vote_validator_that_ran_alone_does_not_split_the_vote() {
+    a_validator_that_ran_alone_does_not_split_the_vote(crate::config::ConsensusMode::OneVote);
+}
+
+#[test]
+fn locking_validator_that_ran_alone_still_finalizes() {
+    a_validator_that_ran_alone_does_not_split_the_vote(crate::config::ConsensusMode::Locking);
 }

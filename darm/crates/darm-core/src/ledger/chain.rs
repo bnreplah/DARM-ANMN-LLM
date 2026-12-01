@@ -390,6 +390,31 @@ impl Ledger {
             .collect()
     }
 
+    /// Entries waiting for a block, oldest first, up to `limit`. Offered again
+    /// while a height is stuck: an entry gossiped once to a peer whose session
+    /// was not up yet is otherwise never seen by that peer.
+    pub fn pending_entries(&self, limit: usize) -> Vec<SignedEntry> {
+        self.pending.values().take(limit).cloned().collect()
+    }
+
+    /// Candidates for the next height, lowest round first (ties by hash), up
+    /// to `limit`.
+    pub fn candidates_for_next(&self, limit: usize) -> Vec<Block> {
+        let next = self.height() + 1;
+        let mut found: Vec<&Block> = self
+            .candidates
+            .values()
+            .filter(|b| b.header.height == next)
+            .collect();
+        found.sort_by_key(|b| (b.header.round, b.hash()));
+        found.into_iter().take(limit).cloned().collect()
+    }
+
+    /// Whether this node has already cast its one vote at `height`.
+    pub fn has_voted_at(&self, height: u64) -> bool {
+        self.local_votes.contains_key(&height)
+    }
+
     /// Append a block that already carries a quorum of attestations (sync,
     /// replay, or the last attestation arriving). Verifies everything.
     pub fn commit_finalized(&mut self, block: Block, now_ms: Option<u64>) -> Result<()> {
