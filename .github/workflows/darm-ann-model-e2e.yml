@@ -60,6 +60,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends patchelf ninja-build cmake
           # The repo's packaging scripts run their automation through `just`.
           command -v just >/dev/null || cargo install just --locked
+          # Its recipes also refuse to run without sccache on the PATH (it is not
+          # used to wrap rustc here: RUSTC_WRAPPER above stays empty).
+          command -v sccache >/dev/null || cargo install sccache --locked
       - name: build the native runtime (CPU) from this checkout
         env:
           CI: "true"
