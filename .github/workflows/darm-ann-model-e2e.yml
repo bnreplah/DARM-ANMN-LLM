@@ -54,7 +54,12 @@ jobs:
       # `mesh-llm runtime install` rejects every candidate ("Skippy ABI
       # mismatch"). Building the runtime from this checkout always matches.
       - name: install runtime build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf ninja-build cmake
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf ninja-build cmake
+          # The repo's packaging scripts run their automation through `just`.
+          command -v just >/dev/null || cargo install just --locked
       - name: build the native runtime (CPU) from this checkout
         env:
           CI: "true"
