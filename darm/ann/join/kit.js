@@ -64,13 +64,18 @@ export function envFile(network, choices, archive) {
   ];
   if (network.activations.length) lines.push(`export DARM_ACTIVATE=${q(network.activations.join(','))}`);
   lines.push(
-    `export DARM_ARCHIVE_URL=${q(archive)}`,
     'export DARM_SHARE=1',
     'export DARM_COMPUTE_POOL=1',
     `export DARM_FORM_FACTOR=${q(c.formFactor)}`,
     `export DARM_WORKLOADS=${q(c.workloads.join(','))}`,
     `export DARM_POOL_SHARE_PCT=${c.sharePct}`,
     `export DARM_POOL_REQUIRE_CHARGING=${c.requireCharging ? 1 : 0}`,
+    '',
+    '# The archive is read at join time (to produce this file); a joining node does not',
+    '# need it to run. Only an operator\'s OWN nodes mirror blocks to it, which needs the',
+    '# archive\'s WRITE token. Never share that token, and never put it in this file:',
+    `#   export DARM_ARCHIVE_URL=${q(String(archive).replace(/[^\x21-\x7e]/g, ''))}`,
+    '#   export DARM_ARCHIVE_TOKEN_FILE=/path/to/write.token   # mode 0600',
     '',
   );
   return lines.join('\n');

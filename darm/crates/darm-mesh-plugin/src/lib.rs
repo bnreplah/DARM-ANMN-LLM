@@ -63,7 +63,17 @@ pub const PROGRESS_LINES: [&str; 4] = [
 pub type SharedNode = Arc<Mutex<DarmNode>>;
 
 /// Entry point used by the mesh-llm host for the in-process built-in.
+///
+/// A startup failure (bad configuration, unreadable key, corrupt ledger) is
+/// logged here with its reason: the host only reports that the plugin
+/// "disconnected", which hides what the operator has to fix.
 pub async fn run(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
+    start(stream).await.inspect_err(|error| {
+        tracing::error!("DARM-ANN plugin could not start: {error:#}");
+    })
+}
+
+async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
     let config = DarmConfig::from_env()?;
     let mirror = match &config.archive_url {
         Some(url) => Some(archive::ArchiveMirror::new(
