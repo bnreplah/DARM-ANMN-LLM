@@ -46,6 +46,17 @@ protocol spec for other implementations) live in the companion repository
 | [`darm-fabric`](crates/darm-fabric) | The fabric shim: one authenticated link carries many workload channels, each with a sync class (`async`, `block`, `pipeline`, `tight`), size limit and rate limit. Strict priority for `tight` traffic with deadlines, weighted sharing for the rest, bounded queues in both directions. Binary tensor streams (`f32` or quantized `i8`) chunked to one frame each and digest-verified. Carrier-agnostic (`Transport` trait; in-process and TCP carriers included) with an I/O-free link state machine. |
 | [`darm-mesh-plugin`](crates/darm-mesh-plugin) | The built-in mesh-llm plugin: `darm` virtual model, gossip on `darm.v1`, ledger block production, MCP/HTTP operations. Registered by `mesh-llm-host-runtime` as an optional in-process built-in. |
 
+## Harness²: recursive harnessing, built in
+
+[`darm/harness`](harness/README.md) embeds [Harness²](harness2/README.md)
+(vendored, Apache-2.0): agents whose harness (prompts, tools, memory, skills,
+scripts) is refined by recursion, extended to **harness^(n)** towers where
+level ℓ refines the guidance of the improver at level ℓ−1. Roles run on the
+mesh's models (the `darm` model solves; a different model judges), lessons
+are stored as DARM memories (optionally shared over the quorum ledger), and
+rollouts are attested as `harnessing` compute-pool jobs with a ledger
+`ComputeCommit`. Try it offline: `darm-harness demo --depth 3`.
+
 ## Using it
 
 Every `mesh-llm serve` node now advertises a `darm` model alongside its
@@ -501,7 +512,7 @@ What it does not do:
 | `DARM_COMPUTE_POOL` | `1` | Advertise this node's devices and accept peers' adverts. |
 | `DARM_FORM_FACTOR` | `server` | `server`, `desktop`, `laptop`, `phone`, `tablet`, `edge`; sets contribution defaults. |
 | `DARM_GPUS` | none | Comma-separated `backend:memory_mb:gflops[:label]`, e.g. `cuda:24576:82000:rtx4090`. |
-| `DARM_WORKLOADS` | `inference,embedding` | Workload kinds this node serves (`inference`, `embedding`, `indexing`, `training`, `verification`). |
+| `DARM_WORKLOADS` | `inference,embedding` | Workload kinds this node serves (`inference`, `embedding`, `indexing`, `training`, `verification`, `harnessing` for Harness² rollouts — see [`harness/`](harness/README.md)). |
 | `DARM_CONTRIBUTE` | form factor | Contribute at all. |
 | `DARM_POOL_DEVICES` | `cpu,gpu` | Which device kinds to contribute. |
 | `DARM_POOL_SHARE_PCT` | 100 (50 phones) | Share of each device offered. |

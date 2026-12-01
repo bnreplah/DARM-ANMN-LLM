@@ -18,6 +18,7 @@ on:
       - darm/ann/monitor/**
       - darm/ann/companion/**
       - darm/ann/join/**
+      - darm/ann/site/**
       - .github/workflows/darm-ann-pages.yml
   workflow_dispatch:
 
@@ -40,7 +41,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - run: node --test darm/ann/monitor/model.test.js
+      - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
       - run: node --test darm/ann/join/kit.test.js
       - name: companion tests
         working-directory: darm/ann/companion
@@ -50,6 +51,8 @@ jobs:
           # Passed through the environment, never interpolated into the
           # script, so a variable's content cannot become shell code.
           DARM_MONITOR_NODES: ${{ vars.DARM_MONITOR_NODES }}
+          # JSON array of on-chain registries, printed by contracts/scripts/deploy.mjs.
+          DARM_ONCHAIN_REGISTRIES: ${{ vars.DARM_ONCHAIN_REGISTRIES }}
         run: |
           set -euo pipefail
           mkdir -p _site/companion _site/join
@@ -57,15 +60,22 @@ jobs:
           cp monitor/index.html monitor/monitor.css monitor/monitor.js monitor/model.js ../../_site/
           cp -r companion/index.html companion/app.css companion/app.js companion/sw.js \
             companion/manifest.webmanifest companion/icons companion/src companion/vendor ../../_site/companion/
-          cp join/index.html join/join.css join/join.js join/kit.js ../../_site/join/
+          cp join/index.html join/join.css join/join.js join/kit.js join/settings.js join/net.js join/chain.js ../../_site/join/
           cd ../..
-          jq -n --arg nodes "${DARM_MONITOR_NODES:-}" \
-            '{nodes: ($nodes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)))}' \
+          onchain="${DARM_ONCHAIN_REGISTRIES:-[]}"
+          echo "$onchain" | jq -e 'type == "array"' >/dev/null || { echo "DARM_ONCHAIN_REGISTRIES must be a JSON array" >&2; exit 1; }
+          jq -n --arg nodes "${DARM_MONITOR_NODES:-}" --argjson onchain "$onchain" \
+            '{nodes: ($nodes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))), onchain: $onchain}' \
             > _site/config.json
           jq -n --arg nodes "${DARM_MONITOR_NODES:-}" \
             '{archive: ($nodes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (.[0] // ""))}' \
             > _site/companion/config.json
-          cp _site/companion/config.json _site/join/config.json
+          cp _site/config.json _site/join/config.json
+          # Site-wide 404 that routes visitors to the join page. The base path
+          # is the repository name (project Pages live under /<repo>/).
+          base="/${GITHUB_REPOSITORY#*/}/"
+          case "$base" in */*/*/*|*[!A-Za-z0-9._/-]*) echo "unexpected repository name" >&2; exit 1;; esac
+          sed "s|__BASE__|${base}|g" darm/ann/site/404.html > _site/404.html
           cat _site/config.json _site/companion/config.json
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0

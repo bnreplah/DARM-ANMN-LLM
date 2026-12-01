@@ -1,5 +1,12 @@
 <h1 align="center">DARM-ANN-LLM</h1>
 
+<p align="center">
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/join/"><b>Join the network</b></a> ·
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/">Node monitor</a> ·
+  <a href="https://bnreplah.github.io/DARM-ANMN-LLM/companion/">Phone app</a> ·
+  <a href="darm/docs/QUICKSTART.md">Quickstart</a>
+</p>
+
 **DARM-ANN-LLM** is [mesh-llm](#mesh-llm) with the DARM-ANN (Distributed
 Agentic Resilient Memory over Artificial Neural Networks) framework built in.
 Every node keeps pooling GPUs and serving one OpenAI-compatible API, and also:
@@ -18,6 +25,11 @@ Every node keeps pooling GPUs and serving one OpenAI-compatible API, and also:
   into one compute pool: signed capability adverts, CPU/GPU-split job
   planning with redundant replicas, and majority-verified results committed
   to the ledger as proof of useful work;
+- builds in **[Harness²](darm/harness/README.md)**, recursive agent
+  harnessing: harness^(n) towers where each level refines the harness of the
+  level below, run on the mesh's models (a different model judges than
+  solves), with lessons kept in DARM memory and rollouts attested on the
+  ledger;
 - talks over **polymorphic, adaptive sessions**: per-peer negotiated Noise
   handshakes bound to DARM identities, sealed and padded frames, and
   protocol tuning from link quality, battery and data-plan state.
@@ -29,7 +41,7 @@ anchor contract, Docker/Kubernetes, the wire protocol spec) live in
 provenance: [`NOTICE`](NOTICE), [`darm/UPSTREAM.md`](darm/UPSTREAM.md).
 
 ```bash
-mesh-llm serve --auto            # DARM is on by default (MESH_LLM_DARM=off to disable)
+mesh-llm serve --model Qwen3-8B-Q4_K_M   # private mesh; DARM is on by default (MESH_LLM_DARM=off to disable)
 curl http://localhost:9337/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"darm","messages":[{"role":"user","content":"hello"}]}'
 ```

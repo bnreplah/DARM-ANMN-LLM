@@ -444,6 +444,21 @@ mod tests {
     }
 
     #[test]
+    fn darm_workloads_env_enables_harnessing() {
+        // SAFETY: no other test in this crate reads or writes DARM_WORKLOADS.
+        unsafe { std::env::set_var("DARM_WORKLOADS", "inference, Harnessing") };
+        let parsed = DarmConfig::from_env().map(|c| c.workloads);
+        unsafe { std::env::set_var("DARM_WORKLOADS", "inference,astrology") };
+        let rejected = DarmConfig::from_env();
+        unsafe { std::env::remove_var("DARM_WORKLOADS") };
+        assert_eq!(
+            parsed.unwrap(),
+            vec![WorkloadKind::Inference, WorkloadKind::Harnessing]
+        );
+        assert!(rejected.is_err());
+    }
+
+    #[test]
     fn archive_url_requires_tls_off_loopback() {
         assert!(validate_archive_url("https://archive.example/").is_ok());
         assert!(validate_archive_url("http://127.0.0.1:8088").is_ok());

@@ -6,7 +6,7 @@
 // typo cannot inject shell.
 
 export const FORM_FACTORS = ['server', 'desktop', 'laptop', 'phone', 'tablet', 'edge'];
-export const WORKLOADS = ['inference', 'embedding', 'indexing', 'training', 'verification'];
+export const WORKLOADS = ['inference', 'embedding', 'indexing', 'training', 'verification', 'harnessing'];
 const HEX64 = /^[0-9a-f]{64}$/;
 const CHAIN = /^[A-Za-z0-9._-]{1,64}$/;
 const FEATURE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -114,9 +114,29 @@ echo
 if [ -z "\${MESH_JOIN_TOKEN:-}" ]; then
   read -r -p "Mesh join token from your operator (empty to run standalone): " MESH_JOIN_TOKEN
 fi
+# No --auto: in mesh-llm it means "discover and join the best public mesh"
+# (Nostr), which would put this node on a mesh other than this cluster.
 if [ -n "$MESH_JOIN_TOKEN" ]; then
-  exec mesh-llm serve --auto --join "$MESH_JOIN_TOKEN"
+  exec mesh-llm serve --join "$MESH_JOIN_TOKEN"
 fi
-exec mesh-llm serve --auto
+exec mesh-llm serve
 `;
 }
+
+/** One-tap contribution levels, so most people never see the raw knobs. */
+export const PROFILES = {
+  light: { label: 'Light', detail: '25% of the device, only while charging', sharePct: 25, requireCharging: true },
+  balanced: { label: 'Balanced', detail: '50% of the device, only while charging', sharePct: 50, requireCharging: true },
+  full: { label: 'Full', detail: '100% of the device, any time (best for always-on machines)', sharePct: 100, requireCharging: false },
+};
+export const DEFAULT_WORKLOADS = ['inference', 'embedding', 'verification'];
+
+/** Guess a sensible device type; the user can change it under Customize. */
+export function guessFormFactor(userAgent = '') {
+  if (/iPad|Tablet/i.test(userAgent)) return 'tablet';
+  if (/iPhone|Android.*Mobile|Mobile/i.test(userAgent)) return 'phone';
+  if (/Raspberry|armv|aarch64/i.test(userAgent)) return 'edge';
+  return 'laptop';
+}
+
+export const isMobile = (userAgent = '') => ['phone', 'tablet'].includes(guessFormFactor(userAgent));

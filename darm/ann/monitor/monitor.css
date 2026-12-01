@@ -89,3 +89,14 @@ footer {
   .scroll { max-height: 22vh; }
 }
 .badge a { color: inherit; }
+/* The header lets clicks fall through to the graph (pointer-events: none),
+   so every interactive element inside it must opt back in. */
+header a, header button { pointer-events: auto; }
+.cta {
+  margin-left: auto; padding: 6px 14px; border-radius: 4px;
+  background: var(--cyan); color: var(--bg); font-weight: 700; font-size: 13px;
+  letter-spacing: 0.04em; text-decoration: none;
+  box-shadow: 0 0 18px rgba(53, 224, 255, 0.35);
+}
+.cta:hover, .cta:focus-visible { background: var(--white); outline: 2px solid var(--cyan); outline-offset: 2px; }
+#alone a { color: var(--cyan); }
