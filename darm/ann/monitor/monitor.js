@@ -72,6 +72,7 @@
       await Promise.all([...model.sources.values()].map(pollSource));
     }
     render();
+    pollPresence();
   }
 
   function queuePulses(event) {
@@ -81,6 +82,105 @@
     }
     if (pulses.length > 600) pulses.splice(0, pulses.length - 600);
   }
+
+  // ------------------------------------------------------------ presence
+  //
+  // Strictly opt-in and off on every page load (nothing is remembered). While
+  // on, this page sends one anonymous heartbeat per archive every 20 seconds:
+  // a random id for this tab and nothing else. It never reads or sends a key.
+  const HEARTBEAT_MS = 20000;
+  const MAX_DOTS = 60;
+  let visitorId = null;
+  let heartbeatTimer = 0;
+  const visitorCounts = new Map(); // archive url -> count | null (not offered)
+
+  async function postPresence(url, body, keepalive) {
+    const token = tokens.get(url);
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    const response = await fetch(url + "/v1/presence", {
+      method: "POST",
+      mode: "cors",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      headers,
+      body: JSON.stringify(body),
+      keepalive: Boolean(keepalive),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+  }
+
+  function liveSources() {
+    return model.simulated ? [] : [...model.sources.values()].filter((s) => s.ok);
+  }
+
+  async function beatAll() {
+    if (!visitorId) return;
+    await Promise.allSettled(liveSources().map((s) => postPresence(s.url, { id: visitorId, on: true })));
+    pollPresence();
+  }
+
+  async function leaveAll(keepalive) {
+    const id = visitorId;
+    visitorId = null;
+    clearInterval(heartbeatTimer);
+    if (!id) return;
+    await Promise.allSettled(liveSources().map((s) => postPresence(s.url, { id, on: false }, keepalive)));
+  }
+
+  async function pollPresence() {
+    await Promise.all(liveSources().map(async (source) => {
+      try {
+        const body = await getJson(source.url + "/v1/presence", tokens.get(source.url));
+        visitorCounts.set(source.url, body && body.enabled === true ? body.visitors : null);
+      } catch (_) {
+        visitorCounts.set(source.url, null);
+      }
+    }));
+    renderPresence();
+  }
+
+  function renderPresence() {
+    const s = M.summary(model);
+    const real = M.visitorTotal(liveSources().map((src) => visitorCounts.get(src.url)));
+    // Never show fewer than you: your own heartbeat may not have been counted yet.
+    const shown = visitorId ? Math.max(real ?? 0, 1) : real;
+    $("p-visitors").textContent = model.simulated ? "-" : shown === null ? "not offered" : String(shown);
+    $("p-networks").textContent = String(M.networkCount(model));
+    $("p-nodes").textContent = String(s.meshNodes);
+    const dots = $("p-dots");
+    dots.replaceChildren();
+    for (let i = 0; i < Math.min(shown ?? 0, MAX_DOTS); i += 1) {
+      const dot = document.createElement("span");
+      dot.className = i === 0 && visitorId ? "dot me" : "dot";
+      dots.appendChild(dot);
+    }
+    const on = Boolean(visitorId);
+    $("presence-toggle").setAttribute("aria-pressed", String(on));
+    $("presence-toggle").textContent = on ? "Stop showing me" : "Show me as a visitor";
+    $("mode").textContent = on ? "visible as a visitor" : "read-only edge";
+    $("p-note").textContent = on
+      ? "On. You appear as the bright dot, anonymously. Others see only a count."
+      : real === null && !model.simulated && liveSources().length
+        ? "Off. These archives do not offer visitor presence (the operator enables it)."
+        : "Off. You are watching without being counted. Switch it on to appear, anonymously, as one more dot for everyone viewing an archive that has presence enabled.";
+  }
+
+  $("presence-toggle").addEventListener("click", () => {
+    if (visitorId) {
+      leaveAll(false).then(renderPresence);
+      renderPresence();
+      return;
+    }
+    visitorId = M.newVisitorId((bytes) => crypto.getRandomValues(bytes));
+    heartbeatTimer = setInterval(beatAll, HEARTBEAT_MS);
+    renderPresence();
+    beatAll();
+  });
+  addEventListener("pagehide", () => { leaveAll(true); });
 
   // ------------------------------------------------------------- panels
 
@@ -106,6 +206,7 @@
     $("s-sources").textContent = s.reachable + " / " + s.sources;
     $("alone").hidden = !s.alone;
     $("simulated").hidden = !model.simulated;
+    if (typeof renderPresence === "function") renderPresence();
 
     const list = $("source-list");
     list.replaceChildren();

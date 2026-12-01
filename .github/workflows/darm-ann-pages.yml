@@ -19,6 +19,7 @@ on:
       - darm/ann/companion/**
       - darm/ann/join/**
       - darm/ann/site/**
+      - darm/ann/scripts/smoke-site.mjs
       - .github/workflows/darm-ann-pages.yml
   workflow_dispatch:
 
@@ -42,7 +43,7 @@ jobs:
         with:
           node-version: 22
       - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
-      - run: node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js
+      - run: node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js darm/ann/scripts/smoke-site.test.mjs
       - name: companion tests
         working-directory: darm/ann/companion
         run: node --test test/*.test.js
@@ -90,9 +91,34 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+  smoke:
+    # Checks the LIVE site, which the build job cannot: every page and asset
+    # answers, config.json is sound, 404s route to /join/, and each listed
+    # archive allows the site's origin. Retries while Pages propagates.
+    name: smoke test the deployed site
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: darm/ann/scripts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: smoke test
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+        run: node darm/ann/scripts/smoke-site.mjs "$PAGE_URL"

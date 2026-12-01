@@ -23,6 +23,7 @@ fn state_for(dir: &std::path::Path, config: ArchiveConfig) -> AppState {
         read_token: None,
         devices: Arc::new(Mutex::new(devices)),
         enroll_token: None,
+        presence: None,
     }
 }
 

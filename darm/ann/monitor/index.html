@@ -39,10 +39,26 @@
     </dl>
     <p id="alone" hidden>
       No DARM-ANN node is reachable, so this monitor is the only node shown.
-      It is a read-only edge: it holds no key, signs nothing and cannot write.
+      It is a read-only edge: it holds no key and signs nothing. The only thing it ever sends is the anonymous visitor heartbeat, and only if you switch that on.
       Add an archive node below to see the network, or
       <a href="join/">join the network with your own device</a>.
     </p>
+  </section>
+
+  <section id="presence">
+    <h2>Who is here</h2>
+    <dl>
+      <div><dt>visitors</dt><dd id="p-visitors">-</dd></div>
+      <div><dt>networks</dt><dd id="p-networks">0</dd></div>
+      <div><dt>nodes</dt><dd id="p-nodes">0</dd></div>
+    </dl>
+    <p id="p-dots" class="dots" aria-hidden="true"></p>
+    <button id="presence-toggle" type="button" aria-pressed="false">Show me as a visitor</button>
+    <p id="p-note" class="hint">Off. You are watching without being counted. Switch it on to appear, anonymously, as one more dot for everyone viewing an archive that has presence enabled.</p>
+    <details class="hint">
+      <summary>What is shared when it is on?</summary>
+      <p>A random id made up for this tab, sent every 20 seconds to the archives listed here, and removed when you switch it off or close the page. No name, account or key; the archive keeps it in memory for 60 seconds and shows others only a count. Visitors are unverified and are not network nodes: nodes come from the signed ledger.</p>
+    </details>
   </section>
 
   <section id="sources">

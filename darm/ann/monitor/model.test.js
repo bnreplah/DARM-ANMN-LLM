@@ -203,3 +203,29 @@ test("simulation is flagged and never looks like a real source", () => {
   assert.equal(s.meshNodes, 24);
   assert.equal(s.chain, "simulated");
 });
+
+test("networkCount counts distinct chains among live archives", () => {
+  const model = M.createModel();
+  for (const u of ["https://a.example", "https://b.example", "https://c.example"]) M.addSource(model, u);
+  const info = (chain_id) => ({
+    chain: "x", chain_id, head: "0".repeat(64), height: 0, validators: [{ node: "1".repeat(64), weight: 1 }],
+  });
+  M.applyInfo(model, "https://a.example", info("a".repeat(64)));
+  M.applyInfo(model, "https://b.example", info("a".repeat(64)));
+  assert.equal(M.networkCount(model), 1, "two archives of one chain are one network");
+  M.applyInfo(model, "https://c.example", info("b".repeat(64)));
+  assert.equal(M.networkCount(model), 2);
+});
+
+test("visitorTotal takes the largest sane count and never adds", () => {
+  assert.equal(M.visitorTotal([3, 5, 4]), 5);
+  assert.equal(M.visitorTotal([null, undefined, "7", -1, 1e9, NaN]), null);
+  assert.equal(M.visitorTotal([null, 2]), 2);
+  assert.equal(M.visitorTotal([]), null);
+});
+
+test("newVisitorId is 32 lowercase hex characters from the supplied randomness", () => {
+  const id = M.newVisitorId((bytes) => bytes.fill(0xab));
+  assert.equal(id, "ab".repeat(16));
+  assert.match(M.newVisitorId((bytes) => crypto.getRandomValues(bytes)), /^[0-9a-f]{32}$/);
+});

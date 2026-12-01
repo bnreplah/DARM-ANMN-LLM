@@ -811,3 +811,24 @@ another wallet. A claim without a valid signature is ignored.
 
 Supported test networks: Ethereum Sepolia (11155111), Base Sepolia (84532) and
 Arbitrum Sepolia (421614). The deploy script refuses any other chain id.
+
+## 13. Visitor presence (optional)
+
+An archive started with `--presence` counts anonymous, opt-in visitors of the node monitor.
+It is a convenience for people watching a network, not part of consensus: it writes nothing to
+the ledger, and carries no authority.
+
+- `POST /v1/presence` with `{"id": <32 lowercase hex characters>, "on": <bool>}`. The id is
+  random and chosen by the page for one opt-in session. `on: true` lists or refreshes the
+  visitor; `on: false` removes it. Unknown fields, a bad id or a body over 256 bytes are
+  rejected. Answers `{"ok": true, "visitors": n}`.
+- `GET /v1/presence` answers `{"enabled": true, "visitors": n, "ttl_s": 60, "verified": false}`.
+  Ids are never returned.
+- A visitor expires 60 seconds after its last heartbeat (pages send one every 20 seconds).
+  Entries live in memory only. At most 5,000 visitors are listed and at most 300 new ones are
+  admitted per minute; beyond that new ids get `503` while known ids still refresh.
+- Without `--presence` both routes answer `404`. A configured read token applies as for every
+  other read.
+- `verified` is always `false`: anyone can post a heartbeat, so the count must not be used as
+  evidence of nodes or users. A viewer that reads several archives of one network should take
+  the largest count rather than the sum, because a visitor announces itself to every archive.

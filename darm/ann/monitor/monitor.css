@@ -102,3 +102,10 @@ header a, header button { pointer-events: auto; }
 #alone a { color: var(--cyan); }
 .hint { color: var(--dim); font-size: 12px; margin: 0 0 6px; }
 .hint a { color: var(--cyan); }
+
+#presence .dots { margin: 8px 0; min-height: 14px; line-height: 10px; display: flex; flex-wrap: wrap; gap: 4px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); display: inline-block; }
+.dot.me { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+#presence-toggle[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
+#presence .hint { margin: 6px 0 0; }
+#presence details p { margin: 4px 0 0; }

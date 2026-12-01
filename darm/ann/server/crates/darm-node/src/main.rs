@@ -13,6 +13,7 @@ mod api;
 mod archive;
 mod companion_vectors;
 mod devices;
+mod presence;
 mod replication;
 mod vectors;
 
@@ -76,6 +77,11 @@ enum Command {
         /// e.g. credits@1200,evidence@1200. Comma-separated.
         #[arg(long, env = "DARM_ACTIVATE", value_delimiter = ',')]
         activate: Vec<String>,
+        /// Count anonymous visitors who opt in on the node monitor. Off by
+        /// default: when set, `POST /v1/presence` accepts random-id
+        /// heartbeats held in memory only (see presence.rs).
+        #[arg(long, env = "DARM_NODE_PRESENCE")]
+        presence: bool,
     },
     /// Create an identity key file (0600) and print its node id.
     Keygen {
@@ -127,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
             device_enroll_token_file,
             cors_origins,
             activate,
+            presence,
         } => {
             let activations =
                 archive::parse_activations(&activate).context("parsing --activate")?;
@@ -166,6 +173,7 @@ async fn main() -> anyhow::Result<()> {
                     .transpose()?,
                 write_token: write_token_file.as_ref().map(read_token).transpose()?,
                 read_token: read_token_file.as_ref().map(read_token).transpose()?,
+                presence: presence.then(|| Arc::new(Mutex::new(presence::Presence::new()))),
             };
             if state.write_token.is_none() {
                 tracing::warn!("no write token configured: node is read-only");
