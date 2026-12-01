@@ -130,7 +130,10 @@ pub fn manifest_entries() -> Vec<ManifestEntry> {
 }
 
 /// Plan a job across the pool and describe its modeled guarantees.
-fn plan_job(node: &mut crate::node::DarmNode, args: PlanArgs) -> Result<Value, PluginError> {
+pub(crate) fn plan_job(
+    node: &mut crate::node::DarmNode,
+    args: PlanArgs,
+) -> Result<Value, PluginError> {
     let workload = WorkloadKind::parse(&args.workload).ok_or_else(|| bad("unknown workload"))?;
     if args.inputs.is_empty() || args.inputs.len() > darm_compute::pool::MAX_PLAN_SHARDS {
         return Err(bad("inputs must hold 1..=4096 hashes"));

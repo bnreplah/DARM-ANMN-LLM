@@ -377,6 +377,19 @@ impl Ledger {
         self.candidates.get(block_hash)
     }
 
+    /// Unfinalized candidates for the next height that `proposer` signed,
+    /// with the attestations gathered so far. A node re-sends these to a
+    /// peer that connects after the proposal went out, so a vote already
+    /// cast on a block nobody else saw is not lost for the height.
+    pub fn own_candidates(&self, proposer: &NodeId) -> Vec<Block> {
+        let next = self.height() + 1;
+        self.candidates
+            .values()
+            .filter(|b| b.header.height == next && b.header.proposer == *proposer)
+            .cloned()
+            .collect()
+    }
+
     /// Append a block that already carries a quorum of attestations (sync,
     /// replay, or the last attestation arriving). Verifies everything.
     pub fn commit_finalized(&mut self, block: Block, now_ms: Option<u64>) -> Result<()> {

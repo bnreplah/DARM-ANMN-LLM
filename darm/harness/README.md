@@ -15,7 +15,7 @@ task) and **harnessing-level** (a persistent improvement library).
                      │ level 2 meta-improver  ─refines→  g_1              │
                      │ level 1 harness² run   ─refines→  execution harness│
                      └───────┬───────────────────────────┬────────────────┘
-       mesh OpenAI API (:9337/v1)                  DARM operations (:9337/api/plugins/darm)
+   mesh OpenAI API (:3131/v1, also :9337/v1)       DARM operations (:3131/api/plugins/darm)
    solver=darm · improver · selector ·      memory: lessons in namespace "harness2"
    judge (different model) · meta           compute pool: "harnessing" jobs, signed receipts,
    → pooled CPUs/GPUs/phones across the mesh   ledger ComputeCommit (proof of useful work)
@@ -54,7 +54,8 @@ runs additionally need what [Harness² setup](../harness2/docs/SETUP.md) lists
 darm-harness demo --depth 2 --output /tmp/h2   # best score 0.000
 darm-harness demo --depth 3 --output /tmp/h3   # best score 1.000 after 4 harness² runs
 
-# Against a running node (mesh-llm serve; DARM is on by default):
+# Against a running node (mesh-llm serve --model <model>; DARM is on by default).
+# darm-harness talks to the console port, http://127.0.0.1:3131 by default:
 darm-harness roles                              # which model does what
 darm-harness opencode-config --out ~/.config/darm/opencode.json
 eval "$(darm-harness env --opencode-config ~/.config/darm/opencode.json)"

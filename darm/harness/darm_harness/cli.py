@@ -190,7 +190,8 @@ def cmd_attest(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="darm-harness", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--mesh", help="node URL (default $DARM_MESH_URL or http://127.0.0.1:9337)")
+    p.add_argument("--mesh", help="node URL (default $DARM_MESH_URL or http://127.0.0.1:3131, "
+                   "the console port, which serves /v1 and the DARM operations)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("roles", help="show the multi-model role assignment")

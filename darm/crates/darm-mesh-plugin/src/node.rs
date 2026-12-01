@@ -736,6 +736,14 @@ impl DarmNode {
         {
             out.push(Outbound::to(peer, Wire::ComputeAdvert { advert }));
         }
+        if self.ledger_gossip() && !self.locking() {
+            // A proposal made before this peer connected (e.g. on the first
+            // tick, before any peer was up) already holds this node's one
+            // vote for the height; re-offer it or the height can stall.
+            for block in self.ledger.own_candidates(&self.node_id()) {
+                out.push(Outbound::to(peer, Wire::BlockProposal { block }));
+            }
+        }
         if self.ledger_gossip() {
             out.push(Outbound::to(
                 peer,

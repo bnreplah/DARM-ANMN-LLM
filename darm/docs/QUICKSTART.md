@@ -24,10 +24,11 @@ distributed memory, pheromone routing, compute pool) is **on by default**; set
 ## 1. Standalone
 
 ```bash
-mesh-llm serve --auto          # detects local GPUs/CPU and serves
+mesh-llm serve --model Qwen3-8B-Q4_K_M   # a private mesh on this machine
 ```
 
-`--auto` picks up local accelerators; with none, DARM's compute pool still
+Do **not** add `--auto` here: it joins the best discovered *public* mesh. Local
+accelerators are detected either way; with none, DARM's compute pool still
 contributes this machine's **CPU** (`DARM_POOL_DEVICES=cpu,gpu` by default), so
 a CPU-only box is a first-class node. Talk to it:
 
@@ -101,7 +102,7 @@ in-flight jobs, and this node's own contribution. It is projected as an MCP tool
 and an HTTP endpoint:
 
 ```bash
-curl -s http://localhost:9337/api/plugins/darm/tools/darm_resources \
+curl -s http://localhost:3131/api/plugins/darm/tools/darm_resources \
   -H 'Content-Type: application/json' -d '{}' | jq
 ```
 

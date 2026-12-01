@@ -47,7 +47,7 @@ def assign_roles(models: list[str], *, prefer_darm: bool = True) -> Roles:
     """Deterministic, diversity-first assignment over the models a mesh serves."""
     pool = sorted({m for m in models if isinstance(m, str) and MODEL_ID.match(m)})
     if not pool:
-        raise MeshError("the mesh serves no models; start one with: mesh-llm serve --auto")
+        raise MeshError("the mesh serves no models; start one with: mesh-llm serve --model <model>")
     concrete = [m for m in pool if m != DARM_MODEL] or pool
     solver = DARM_MODEL if prefer_darm and DARM_MODEL in pool else concrete[0]
 

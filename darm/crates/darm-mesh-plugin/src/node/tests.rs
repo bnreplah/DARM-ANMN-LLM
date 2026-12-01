@@ -1585,3 +1585,168 @@ fn agent_cards_are_signed_by_the_node_and_judged_against_the_ledger() {
     none.interfaces.clear();
     assert!(cards::card(&validator, none).is_err());
 }
+
+/// Signed receipts from every assigned worker, each reporting the same
+/// output for its shard (honest rollouts).
+fn honest_receipts(
+    nodes: &[DarmNode],
+    plan: &darm_compute::JobPlan,
+) -> Vec<darm_compute::SignedReceipt> {
+    plan.assignments
+        .iter()
+        .map(|a| {
+            let worker = nodes.iter().find(|n| n.node_id() == a.worker).unwrap();
+            darm_compute::SignedReceipt::sign(
+                worker.identity(),
+                darm_compute::WorkReceipt {
+                    job: plan.job,
+                    shard: a.shard,
+                    worker: a.worker,
+                    input: plan.spec.inputs[a.shard as usize],
+                    output: Hash32::digest("rollout", &a.shard.to_be_bytes()),
+                    device: a.device,
+                    backend: a.backend,
+                    units: 10,
+                    elapsed_ms: 20,
+                    completed_ms: darm_core::time::now_ms(),
+                },
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+/// Every node proved every peer's identity and sees exactly nodes 0 and 1
+/// advertising the harnessing workload.
+fn assert_sessions_and_harnessing_adverts(nodes: &[DarmNode], ids: &[NodeId]) {
+    for (i, node) in nodes.iter().enumerate() {
+        for (j, id) in ids.iter().enumerate() {
+            if i != j {
+                assert_eq!(node.sessions.session_peer(&format!("peer{j}")), Some(*id));
+            }
+        }
+        // Every node (including the non-harnessing one) sees the opt-ins.
+        for (j, id) in ids.iter().enumerate() {
+            let advert = &node.compute.pool.advert(id).unwrap().advert;
+            let has = advert
+                .workloads
+                .contains(&darm_compute::WorkloadKind::Harnessing);
+            assert_eq!(has, j < 2, "node {i} sees node {j}'s workloads");
+        }
+    }
+}
+
+/// The `harnessing` workload (code 6) is picked up end to end: operators
+/// opt in, adverts carry it over sealed sessions, `darm_compute_plan`
+/// schedules only on opted-in nodes, and the tallied result is finalized on
+/// every validator's ledger.
+#[test]
+fn harnessing_jobs_flow_from_adverts_to_a_finalized_compute_commit() {
+    // plan_job uses wall-clock time, so the mesh runs on it too.
+    let now = darm_core::time::now_ms();
+    let base = DarmConfig {
+        pool_min_age_ms: 0,
+        ..validator_config(&[1, 2, 3], false)
+    };
+    let harness = DarmConfig {
+        workloads: vec![darm_compute::WorkloadKind::Harnessing],
+        ..base.clone()
+    };
+    let mut nodes: Vec<DarmNode> = [harness.clone(), harness, base]
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| DarmNode::ephemeral(c, identity(i as u8 + 1), now).unwrap())
+        .collect();
+    // Handshake first, then the first tick signs adverts and registrations,
+    // which now leave as sealed unicasts to every proven peer.
+    connect(&mut nodes, now);
+    let mut queue = Vec::new();
+    for (i, n) in nodes.iter_mut().enumerate() {
+        queue.extend(n.tick(now).into_iter().map(|o| (i, o)));
+    }
+    assert!(
+        queue
+            .iter()
+            .all(|(_, o)| matches!(o.message, Wire::Sealed { .. })),
+        "adverts and registrations are sealed once sessions exist"
+    );
+    pump(&mut nodes, queue, now);
+    let ids: Vec<NodeId> = nodes.iter().map(DarmNode::node_id).collect();
+    assert_sessions_and_harnessing_adverts(&nodes, &ids);
+
+    // Plan through the operation the MCP tool / HTTP route calls.
+    let args: crate::compute_ops::PlanArgs = serde_json::from_value(serde_json::json!({
+        "workload": "harnessing",
+        "inputs": (0..4u8).map(|i| Hash32::digest("task", &[i]).to_hex()).collect::<Vec<_>>(),
+        "redundancy": 2,
+    }))
+    .unwrap();
+    let response = crate::compute_ops::plan_job(&mut nodes[2], args).unwrap();
+    let job = Hash32::from_hex(response["job"].as_str().unwrap()).unwrap();
+    let plan = nodes[2].compute.plan(&job).cloned().unwrap();
+    assert_eq!(plan.spec.workload, darm_compute::WorkloadKind::Harnessing);
+    assert_eq!(plan.assignments.len(), 8);
+    assert!(
+        plan.assignments.iter().all(|a| a.worker != ids[2]),
+        "a node that did not opt in is never scheduled"
+    );
+    let workers: std::collections::BTreeSet<_> =
+        plan.assignments.iter().map(|a| a.worker).collect();
+    assert_eq!(workers.len(), 2, "both opted-in nodes share the work");
+    let bad = serde_json::from_value(serde_json::json!({
+        "workload": "astrology", "inputs": [Hash32::ZERO.to_hex()]
+    }))
+    .unwrap();
+    assert!(crate::compute_ops::plan_job(&mut nodes[2], bad).is_err());
+
+    let result = darm_compute::tally(&plan, &honest_receipts(&nodes, &plan));
+    assert!(result.complete && result.dissenters.is_empty());
+    let (entry, out) = nodes[2]
+        .commit_compute(result.commit_body().unwrap(), now)
+        .unwrap();
+    pump(&mut nodes, out.into_iter().map(|o| (2, o)).collect(), now);
+    for t in 1..=5 {
+        let mut queue = Vec::new();
+        for (i, n) in nodes.iter_mut().enumerate() {
+            queue.extend(n.tick(now + t).into_iter().map(|o| (i, o)));
+        }
+        pump(&mut nodes, queue, now + t);
+    }
+    for node in &nodes {
+        assert!(node.ledger().contains_entry(&entry));
+        let record = node
+            .ledger()
+            .state()
+            .compute_job(&ids[2], &plan.job)
+            .unwrap();
+        assert_eq!((record.shards, record.workers), (4, 2));
+    }
+    assert!(
+        nodes.iter().all(|n| n.counters.sealed_received > 0),
+        "finality gossip travels sealed over the sessions"
+    );
+}
+
+/// Validators tick (register, propose, attest their own block) before any
+/// peer is up, as a freshly started mesh does. The proposer's vote for
+/// height 1 is already spent on a block nobody saw; unless it is re-offered
+/// when peers connect, one-vote consensus never finishes the height.
+#[test]
+fn a_proposal_made_before_peers_connect_still_finalizes() {
+    let config = validator_config(&[1, 2, 3], false);
+    let mut nodes: Vec<DarmNode> = (1..=3).map(|s| node(s, config.clone())).collect();
+    for n in &mut nodes {
+        n.tick(NOW);
+    }
+    connect(&mut nodes, NOW);
+    for t in 1..=5 {
+        let mut queue = Vec::new();
+        for (i, n) in nodes.iter_mut().enumerate() {
+            queue.extend(n.tick(NOW + t).into_iter().map(|o| (i, o)));
+        }
+        pump(&mut nodes, queue, NOW + t);
+    }
+    for n in &nodes {
+        assert!(n.ledger().height() >= 1, "height 1 finalized");
+    }
+}

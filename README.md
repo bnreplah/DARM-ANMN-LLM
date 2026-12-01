@@ -41,7 +41,7 @@ anchor contract, Docker/Kubernetes, the wire protocol spec) live in
 provenance: [`NOTICE`](NOTICE), [`darm/UPSTREAM.md`](darm/UPSTREAM.md).
 
 ```bash
-mesh-llm serve --auto            # DARM is on by default (MESH_LLM_DARM=off to disable)
+mesh-llm serve --model Qwen3-8B-Q4_K_M   # private mesh; DARM is on by default (MESH_LLM_DARM=off to disable)
 curl http://localhost:9337/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"darm","messages":[{"role":"user","content":"hello"}]}'
 ```

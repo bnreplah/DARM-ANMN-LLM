@@ -1,6 +1,8 @@
 """A small, hardened client for one DARM-ANN-LLM node.
 
-Two surfaces, both served by mesh-llm on the same port (9337 by default):
+Two surfaces, both served by mesh-llm's console/management port (3131 by
+default). The plain API port (9337) serves only ``/v1`` and answers 503 for
+``/api/plugins``, so the client defaults to 3131:
 
 - the OpenAI-compatible API (``/v1/models``, ``/v1/chat/completions``);
 - DARM operations (``POST /api/plugins/darm/tools/<name>``).
@@ -32,7 +34,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-DEFAULT_URL = "http://127.0.0.1:9337"
+DEFAULT_URL = "http://127.0.0.1:3131"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 OPERATION = re.compile(r"^darm_[a-z][a-z_]{0,47}\Z")
 MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")

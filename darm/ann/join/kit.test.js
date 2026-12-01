@@ -52,6 +52,18 @@ test('join script is valid bash', () => {
   execFileSync('bash', ['-n', join(dir, 'join.sh')]);
 });
 
+test('join script stays on this cluster and only sets variables the node reads', async () => {
+  const { readFileSync } = await import('node:fs');
+  const net = validateInfo(info);
+  const script = joinScript(net);
+  assert.ok(!/mesh-llm serve[^\n]*--auto/.test(script), '--auto would discover and join a public mesh');
+  assert.match(script, /mesh-llm serve --join "\$MESH_JOIN_TOKEN"/);
+  const config = readFileSync(new URL('../../crates/darm-mesh-plugin/src/config.rs', import.meta.url), 'utf8');
+  const vars = [...envFile(net, choices, 'https://a.example.org').matchAll(/^export (DARM_[A-Z_]+)=/gm)].map((m) => m[1]);
+  assert.ok(vars.length >= 8);
+  for (const v of [...vars, 'DARM_DATA_DIR']) assert.ok(config.includes(`"${v}"`), `${v} is read by darm-mesh-plugin`);
+});
+
 import { PROFILES, guessFormFactor, isMobile, validateChoices } from './kit.js';
 import { loadSettings, saveSettings, candidateArchives } from './settings.js';
 import { connect } from './net.js';

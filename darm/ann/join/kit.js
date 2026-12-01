@@ -114,10 +114,12 @@ echo
 if [ -z "\${MESH_JOIN_TOKEN:-}" ]; then
   read -r -p "Mesh join token from your operator (empty to run standalone): " MESH_JOIN_TOKEN
 fi
+# No --auto: in mesh-llm it means "discover and join the best public mesh"
+# (Nostr), which would put this node on a mesh other than this cluster.
 if [ -n "$MESH_JOIN_TOKEN" ]; then
-  exec mesh-llm serve --auto --join "$MESH_JOIN_TOKEN"
+  exec mesh-llm serve --join "$MESH_JOIN_TOKEN"
 fi
-exec mesh-llm serve --auto
+exec mesh-llm serve
 `;
 }
 
