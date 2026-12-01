@@ -13,6 +13,10 @@
 #   MODEL           catalog name of a small model                    (default: Qwen2.5-0.5B-Instruct-Q4_K_M, ~400 MB)
 #   READY_TIMEOUT   seconds to wait for the model to download+load   (default: 1500)
 #   WORKDIR         where state and logs go                          (default: a temp dir)
+#   KEEP_HOME=1     use your real HOME instead of an isolated one. Needed when the
+#                   native runtime was installed under your HOME (as CI does);
+#                   by default the node gets a throwaway HOME so it never touches
+#                   your own ~/.mesh-llm.
 #
 # Exit status 0 means every check passed. On failure the node log tail is printed.
 # Nothing secret is used: the node runs on loopback with a throwaway identity.
@@ -44,7 +48,9 @@ trap cleanup EXIT
 
 mkdir -p "$WORKDIR/home" "$WORKDIR/darm"
 chmod 700 "$WORKDIR/darm"
-export HOME="$WORKDIR/home"
+if [ "${KEEP_HOME:-0}" != "1" ]; then
+  export HOME="$WORKDIR/home"
+fi
 export DARM_DATA_DIR="$WORKDIR/darm"
 export DARM_SHARE=1            # remembered exchanges are shared (and finalized by this single validator)
 

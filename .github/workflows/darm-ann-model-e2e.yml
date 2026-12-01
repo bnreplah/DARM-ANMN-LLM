@@ -82,6 +82,8 @@ jobs:
           MODEL: ${{ inputs.model }}
           MESH_LLM: ${{ github.workspace }}/target/release/mesh-llm
           READY_TIMEOUT: "1800"
+          # The runtime was installed under this runner's HOME in the step above.
+          KEEP_HOME: "1"
         run: |
           set -euo pipefail
           export MODEL="${MODEL:-Qwen2.5-0.5B-Instruct-Q4_K_M}"
