@@ -59,7 +59,7 @@
         <p><strong>Two files downloaded.</strong> Put them in one folder and run:</p>
         <pre><code>chmod +x join.sh
 ./join.sh</code></pre>
-        <p>The script creates your identity key on this machine (it is never uploaded) and shows your node id. You need <code>mesh-llm</code> and <code>darm-node</code> installed first: see the <a href="https://github.com/bnreplah/DARM-ANMN-LLM/blob/main/darm/docs/QUICKSTART.md">quickstart</a>.</p>
+        <p>The script creates your identity key on this machine (it is never uploaded) and shows your node id. You need <code>mesh-llm</code> and <code>darm-node</code> installed first: see <a href="#setup">set it up in detail</a> below. The script also asks for a mesh join token from your operator.</p>
         <p class="note">Back up <code>~/.mesh-llm/darm/identity.key</code>. A lost key means a lost identity and its credits.</p>
       </div>
 
@@ -81,7 +81,7 @@
     </div>
 
     <details id="settings" class="settings"><summary>Settings: use my own archive</summary>
-      <p class="note">Leave this empty to use the network's default entry point. Only change it to join a private cluster.</p>
+      <p class="note">The <a href="#archive-url">archive</a> is the server that tells this page which network to join. Leave this empty to use the site's default (set by its operator); change it only to join a different or private cluster.</p>
       <form id="settings-form" autocomplete="off">
         <label>Archive URL <input id="archive" type="url" placeholder="https://archive.example.org"></label>
         <label>Read token <small>(only if your archive requires one)</small> <input id="read-token" type="password" autocomplete="off"></label>
@@ -92,11 +92,94 @@
     </details>
   </section>
 
+  <section id="setup" class="guide">
+    <h2>Set it up in detail</h2>
+    <p>Everything a developer needs to build the system, run a network on one machine, publish this site, join devices and run the tests. The same steps, with troubleshooting, are in the <a href="https://github.com/bnreplah/DARM-ANMN-LLM/blob/main/darm/docs/DEVELOPER-SETUP.md">developer setup guide</a>.</p>
+
+    <details id="archive-url" open><summary>What is the archive URL?</summary>
+      <p>An <strong>archive</strong> is a <code>darm-node</code> server: a verifying, non-voting copy of one network's finalized ledger and shared memories. Its URL is just its HTTPS address, for example <code>https://archive.example.org</code>. It is used to:</p>
+      <ol>
+        <li><strong>Tell a new device which network it is joining.</strong> <code>GET /v1/info</code> returns the chain name, genesis hash, genesis validators and current height. This page turns that into your starter kit.</li>
+        <li><strong>Feed the monitor and the phone app.</strong> The monitor draws the network from its blocks; the phone app re-verifies them itself, so it does not have to trust it.</li>
+        <li><strong>Keep a durable copy.</strong> The operator's own nodes push finalized blocks to it using a write token.</li>
+        <li><strong>Enroll phones.</strong> A phone signs an enrollment with its own key.</li>
+      </ol>
+      <p>It is <em>not</em> a login or registration server, and a node does not need it to run. Everything is signed, so it cannot forge data; compare the genesis hash above with your operator's to be sure it is the right network.</p>
+      <p><strong>How this page found it:</strong> the site publishes a <code>config.json</code> listing the archive URL(s), set by its operator through the <code>DARM_MONITOR_NODES</code> repository variable. Nobody types anything. If that list is empty you are asked for an archive URL in Settings above.</p>
+    </details>
+
+    <details><summary>How a node is added to the network</summary>
+      <ol>
+        <li><strong>Identity.</strong> The node makes its own key (<code>identity.key</code>). The node id is the public key. There is no account to create.</li>
+        <li><strong>Mesh connection.</strong> It connects with a <em>mesh join token</em> from your operator (<code>mesh-llm serve --join &lt;token&gt;</code>). The token is connection information, not an authorization credential.</li>
+        <li><strong>Ledger registration, automatic.</strong> The node signs a registration entry and gossips it; a validator puts it in a block. This needs a chain with more than one validator.</li>
+        <li><strong>Compute advert, automatic.</strong> The node advertises its CPU and GPU every minute so jobs can be planned onto it.</li>
+      </ol>
+      <p>Tokens: the mesh join token and your own identity key stay with you; an archive <em>write</em> token belongs to the operator only and is never put in a starter kit.</p>
+    </details>
+
+    <details><summary>1. Build</summary>
+      <p>Needs Linux, Rust stable, <code>cmake</code> and a C/C++ compiler (about ten minutes the first time).</p>
+      <pre><code>git clone https://github.com/bnreplah/DARM-ANMN-LLM &amp;&amp; cd DARM-ANMN-LLM
+export RUSTC_WRAPPER=
+cargo build --locked -p mesh-llm --no-default-features
+(cd darm/ann/server &amp;&amp; cargo build --locked)
+export PATH="$PWD/target/debug:$PWD/darm/ann/server/target/debug:$PATH"</code></pre>
+    </details>
+
+    <details><summary>2. Define a network and start its archive</summary>
+      <p>A network is its name plus its validator list; everything must use the same values.</p>
+      <pre><code>mkdir -p ~/darm-lab/{v1,v2,v3,archive}
+for n in v1 v2 v3; do darm-node keygen --out ~/darm-lab/$n/identity.key; done
+export DARM_CHAIN_NAME=lab
+export DARM_VALIDATORS=&lt;id-v1&gt;,&lt;id-v2&gt;,&lt;id-v3&gt;</code></pre>
+      <p>The first command prints each node id; put them in <code>DARM_VALIDATORS</code>. Then:</p>
+      <pre><code>darm/ann/scripts/gen-token.sh ~/darm-lab/archive/write.token
+darm-node serve --chain-name "$DARM_CHAIN_NAME" --validators "$DARM_VALIDATORS" \
+  --data-dir ~/darm-lab/archive/data --write-token-file ~/darm-lab/archive/write.token \
+  --listen 127.0.0.1:8088 --cors-origins http://127.0.0.1:8000
+curl -s http://127.0.0.1:8088/v1/info</code></pre>
+      <p><code>--cors-origins</code> is the exact origin of the site that will read the archive.</p>
+    </details>
+
+    <details><summary>3. Start the operator's validator nodes</summary>
+      <p>One terminal per validator, each with its own data directory and ports. These are your own nodes, so they get the archive's write token. Both settings are required together, or the DARM plugin will not start.</p>
+      <pre><code>export HOME=~/darm-lab/v1/home; mkdir -p "$HOME"
+export DARM_DATA_DIR=~/darm-lab/v1
+export DARM_ARCHIVE_URL=http://127.0.0.1:8088
+export DARM_ARCHIVE_TOKEN_FILE=~/darm-lab/archive/write.token
+export DARM_SHARE=1
+mesh-llm serve --port 9337 --console 3131</code></pre>
+      <p>The first node logs <code>Invite created for mesh ...: &lt;token&gt;</code>; the others join it with <code>mesh-llm serve --join &lt;token&gt;</code> on different ports. The DARM plugin API is on the console port: <code>:3131/api/plugins/darm/tools/&lt;name&gt;</code>.</p>
+    </details>
+
+    <details><summary>4. Publish this site</summary>
+      <p>To see it locally, pointed at your archive:</p>
+      <pre><code>DARM_MONITOR_NODES=http://127.0.0.1:8088 darm/ann/scripts/serve-site.sh 8000</code></pre>
+      <p>On GitHub Pages: <strong>Settings, Pages, Source: GitHub Actions</strong>; add the repository variable <code>DARM_MONITOR_NODES</code> with your public HTTPS archive URL(s), comma-separated; push to <code>main</code>. The archive must allow the site's origin (<code>--cors-origins https://&lt;you&gt;.github.io</code>) and be reachable over HTTPS.</p>
+    </details>
+
+    <details><summary>5. Join a device</summary>
+      <p>From this page, download the starter kit above, or from a terminal, with no browser (the site URL is enough, the archive is found from its <code>config.json</code>):</p>
+      <pre><code>node darm/ann/join/kit-cli.mjs --site https://&lt;you&gt;.github.io/&lt;repo&gt; --out ./kit --profile balanced
+bash join.sh</code></pre>
+    </details>
+
+    <details><summary>6. Run the tests</summary>
+      <pre><code>cargo test --locked -p darm-core -p darm-memory -p darm-swarm -p darm-compute -p darm-protocol -p darm-fabric -p darm-mesh-plugin
+(cd darm/ann/server &amp;&amp; cargo test --locked)
+(cd darm/ann/contracts &amp;&amp; npm ci --ignore-scripts &amp;&amp; npm test)
+node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
+(cd darm/ann/companion &amp;&amp; node --test test/*.test.js)</code></pre>
+      <p>The guide lists every suite, the Harness&sup2; tests, and what is not verified.</p>
+    </details>
+  </section>
+
   <section>
     <h2>After you join</h2>
     <ul>
       <li>Your <strong>node id</strong> is your public key. Send it to the operator to receive a credit grant or to be considered for the validator set.</li>
-      <li>Watch your node and the whole network on the <a href="../">node monitor</a>.</li>
+      <li>Watch your node and the whole network on the <a href="../">node monitor</a>. Your node is registered automatically: it signs a registration entry that a validator includes in a block, so there is nothing to submit.</li>
       <li>Credits arrive through ledger entries (governance grants and compute settlements). Nothing on this page, and no archive, can create them on its own.</li>
       <li>Use only networks you are authorized to join. A node that signs bad data loses reputation and can be voted out.</li>
     </ul>

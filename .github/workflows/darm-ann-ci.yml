@@ -105,7 +105,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - run: node --test darm/ann/monitor/model.test.js
+      - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
       - run: node --check darm/ann/monitor/monitor.js
       - name: companion tests (against the Rust test vectors)
         working-directory: darm/ann/companion
@@ -113,9 +113,10 @@ jobs:
           node --test test/*.test.js
           node --check app.js
           node --check sw.js
-      - run: node --test darm/ann/join/kit.test.js
+      - run: node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js
       - run: node --check darm/ann/join/join.js
       - run: node --check darm/ann/join/chain.js
+      - run: node --check darm/ann/join/kit-cli.mjs
       - name: vendored hash code is unmodified
         working-directory: darm/ann/companion/vendor/noble-hashes
         run: sha256sum --check --strict SHA256SUMS
