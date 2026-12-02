@@ -3,7 +3,7 @@
 # DARM plugin, wait for the model to load, then prove that
 #   1. the concrete model answers,
 #   2. the `darm` virtual model answers and remembers the exchange,
-#   3. the remembered exchange is searchable and finalized through the plugin API,
+#   3. the remembered exchange is searchable through the plugin API (its finalization status is reported, not asserted),
 #   4. a second `darm` request recalls it (x-darm-memories >= 1).
 #
 #   MESH_LLM=target/release/mesh-llm darm/scripts/model-e2e.sh
@@ -66,7 +66,7 @@ if [ "${KEEP_HOME:-0}" != "1" ]; then
   export HOME="$WORKDIR/home"
 fi
 export DARM_DATA_DIR="$WORKDIR/darm"
-export DARM_SHARE=1            # remembered exchanges are shared (and finalized by this single validator)
+export DARM_SHARE=1            # remembered exchanges are shared
 
 # Download first, on its own: a stalled or refused download then fails here with
 # its own output instead of showing up as a model that never becomes ready.
@@ -124,7 +124,7 @@ grep -qi '^x-darm-route:' "$WORKDIR/h2.txt" || fail "no x-darm-route header"
 grep -qi '^x-darm-memory-id:' "$WORKDIR/h2.txt" || fail "the exchange was not remembered (no x-darm-memory-id)"
 echo "ok    darm answered and remembered the exchange"
 
-# 3. it is searchable and finalized through the plugin API (console port, not 9337)
+# 3. it is searchable through the plugin API (console port, not 9337)
 found=""
 for _ in $(seq 1 24); do
   hits=$(curl -fsS -m 20 -X POST "$CONSOLE/api/plugins/darm/tools/darm_memory_search" \

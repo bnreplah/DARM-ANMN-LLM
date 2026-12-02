@@ -3,7 +3,7 @@ name: DARM-ANN model e2e (small real model)
 # Runs a real, small LLM (Qwen2.5-0.5B-Instruct, about 400 MB) through one
 # mesh-llm node with the DARM plugin and checks the whole path: the model
 # answers, the `darm` virtual model answers and remembers the exchange, the
-# memory is searchable and finalized, and a related request recalls it.
+# memory is searchable (finalization is reported, not asserted), and a related request recalls it.
 #
 # It downloads a native runtime and model weights, so it is NOT part of the
 # per-PR checks. It runs weekly, on demand, and on pull requests that change
