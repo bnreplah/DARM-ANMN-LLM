@@ -4,8 +4,11 @@ A static page that shows a DARM-ANN network as a live graph: validators,
 proposers and memory authors as nodes, with pulses travelling along the
 links as blocks finalize. No build step, no dependencies, four files.
 
-It is a **read-only edge**. It holds no key, signs nothing and never sends a
-write; it only makes `GET` requests to the archive nodes you point it at.
+It is a **read-only edge**. It holds no key and signs nothing; it makes `GET` requests to the
+archive nodes you point it at and writes nothing to the ledger. The one thing it can send is an
+anonymous visitor heartbeat, and only if you switch **Show me as a visitor** on (off by default,
+nothing remembered; see `spec/PROTOCOL.md` section 13 and `docs/DEVELOPER-SETUP.md`). Archives
+that do not run with `--presence` never receive it.
 
 ## What it shows
 

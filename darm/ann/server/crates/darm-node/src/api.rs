@@ -33,6 +33,8 @@ pub struct AppState {
     pub devices: Arc<Mutex<Devices>>,
     /// When set, device enrollment needs this bearer token.
     pub enroll_token: Option<Arc<str>>,
+    /// Anonymous visitor presence; `None` unless started with `--presence`.
+    pub presence: Option<Arc<Mutex<crate::presence::Presence>>>,
 }
 
 /// The archive's routes without any CORS policy.

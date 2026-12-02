@@ -36,6 +36,7 @@ fn app_with(
         read_token: None,
         devices: Arc::new(Mutex::new(devices)),
         enroll_token: None,
+        presence: None,
     };
     (router(state.clone()), state)
 }
@@ -576,4 +577,80 @@ async fn info_reports_the_validator_set_in_force() {
         info["validators"][0]["weight"], 5,
         "the set for the next block"
     );
+}
+
+#[tokio::test]
+async fn presence_is_off_unless_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app(dir.path());
+    let (status, _) = call(&app, "GET", "/v1/presence", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let id = "a".repeat(32);
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/presence",
+        None,
+        Some(json!({"id": id, "on": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn presence_counts_anonymous_visitors_and_serves_only_the_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut state) = app(dir.path());
+    state.presence = Some(Arc::new(Mutex::new(crate::presence::Presence::new())));
+    let app = router(state);
+    let a = "a".repeat(32);
+    let b = "b".repeat(32);
+    for id in [&a, &b, &a] {
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/v1/presence",
+            None,
+            Some(json!({"id": id, "on": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = call(&app, "GET", "/v1/presence", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["visitors"], 2);
+    assert_eq!(body["verified"], false);
+    assert!(
+        !body.to_string().contains(&a),
+        "visitor ids are never served"
+    );
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/v1/presence",
+        None,
+        Some(json!({"id": a, "on": false})),
+    )
+    .await;
+    assert_eq!(body["visitors"], 1);
+}
+
+#[tokio::test]
+async fn presence_rejects_bad_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut state) = app(dir.path());
+    state.presence = Some(Arc::new(Mutex::new(crate::presence::Presence::new())));
+    let app = router(state);
+    for body in [
+        json!({"id": "short", "on": true}),
+        json!({"id": "A".repeat(32), "on": true}),
+        json!({"id": "a".repeat(32), "on": true, "label": "x"}),
+        json!({"id": "a".repeat(32)}),
+    ] {
+        let (status, _) = call(&app, "POST", "/v1/presence", None, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let big = json!({"id": "a".repeat(32), "on": true, "pad": "x".repeat(400)});
+    let (status, _) = call(&app, "POST", "/v1/presence", None, Some(big)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }

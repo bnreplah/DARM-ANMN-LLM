@@ -4,7 +4,7 @@ Everything a developer needs to build the system, run a small network on one
 machine, publish the monitor and join site, join devices, and run every test
 suite. Commands marked **verified** were run against the real binaries while
 this guide was written; the few things that could not be run in that
-environment are listed under [What is not verified](#what-is-not-verified).
+environment are listed under [What is verified, and what is not](#what-is-verified-and-what-is-not).
 
 - [1. The pieces](#1-the-pieces)
 - [2. The archive URL, explained](#2-the-archive-url-explained)
@@ -18,7 +18,8 @@ environment are listed under [What is not verified](#what-is-not-verified).
 - [10. Deploy for real](#10-deploy-for-real)
 - [11. Tokens and secrets](#11-tokens-and-secrets)
 - [12. Troubleshooting](#12-troubleshooting)
-- [What is not verified](#what-is-not-verified)
+- [What is verified, and what is not](#what-is-verified-and-what-is-not)
+- [Visitor presence](#visitor-presence-optional-off-by-default)
 
 ## 1. The pieces
 
@@ -355,20 +356,80 @@ Tokens are 256-bit, in files with mode 0600, and never in URLs or command lines.
 | Join page or monitor cannot reach the archive | Archive must be HTTPS (http only for localhost) and list the site origin in `--cors-origins` (exact origin, no path). A private archive needs a read token (Settings). |
 | `kit-cli: that site lists no archive` | Same cause: `DARM_MONITOR_NODES` is unset. Use `--archive`. |
 | `cargo` fails on `sccache` | `export RUSTC_WRAPPER=` |
-| Height stays 0 on a 3-validator chain | Validators must be able to reach each other through the mesh, and all three must run the same `DARM_CHAIN_NAME` and `DARM_VALIDATORS`. Check `darm_status` on each. |
+| Height stays 0 on a 3-validator chain | Validators must reach each other through the mesh and all three must run the same `DARM_CHAIN_NAME` and `DARM_VALIDATORS`. Start them together; a staggered start can stall (see *Known defect* below): stop all and restart together. Check `darm_status` on each. |
 | Phone or node is "not contributing" | Owner policy: phones contribute only while charging, unmetered and cool. See `darm_compute_status`. |
 | `darm-harness` cannot connect | Its default is the console port `127.0.0.1:3131`; set `DARM_MESH_URL` otherwise. |
 
-## What is not verified
+## What is verified, and what is not
 
-The following were **not** run, because the environment this guide was written in had no
-model weights, GPU or second machine:
+### Verified on real transport (Docker lab, four containers on a bridge network)
 
-- Two or more `mesh-llm` processes connecting to each other and finalizing blocks over real
-  peer-to-peer transport. The logic is covered by in-process multi-node tests (sealed
-  gossip, adverts, finality, cold start), and a single real node was run with the archive.
-- Inference through the `darm` model with a real LLM, and `darm-harness tower` against a real
-  benchmark.
-- The deployed GitHub Pages site itself (only a faithful local build was exercised).
-- The mirror from a real node to the archive over several blocks.
-- A real-world mobile browser or the installed phone app.
+Four containers, each its own peer with its own identity, ran the real `mesh-llm` and
+`darm-node` binaries. Peers connected over **direct QUIC paths (1-8 ms RTT; no relay)** using
+the invite token, and each one's DARM node id matched its key file.
+
+| Check | Result |
+|---|---|
+| Joining a mesh with an invite token | Verified: `joined mesh`, 3 direct peers, DARM sessions established (handshake, sealed gossip) |
+| Starter kit (`kit-cli.mjs`) on a fresh device | Verified: genesis matched, no archive URL and no secret in `darm-join.env`, `join.sh` started `mesh-llm`, device came up as role `worker`. The generator refuses plain `http` to a non-localhost archive, as designed |
+| Compute adverts across peers | Verified: each node advertised its CPU and the pool counted the other peers |
+| 3 validators finalizing blocks and a shared memory (`darm_memory_store` with `"share": true`) | Verified when the validators come up together: height rose on all three, the memory was `finalized` and searchable on a different validator, and the archive mirrored the same head (height 4, 1 committed memory) |
+| 1 validator plus joining workers | Verified: the validator finalized a shared memory and the archive mirrored it; workers joined as `worker`. Ledger gossip is off with a single validator, so workers do not receive the ledger |
+| Opt-in visitor presence on the monitor (two browser sessions) | Verified: off by default; one visitor's opt-in appears for the other; counts follow toggles; no console errors |
+| Post-deploy smoke test of the Pages site | Script and workflow job added; exercised against the local build. It runs for real on the first deploy (see below) |
+
+### Known defect found by this testing: staggered multi-validator start
+
+With **three validators**, finality was **not reliable** when they did not all start together.
+Out of about twelve cold starts, one reached finality; starting validator 1 alone for 22 to 90
+seconds and then joining the other two stalled every other time (height 0, entries pending,
+rounds climbing) under both `one-vote` and `locking` consensus, and with the original code as
+well as with a candidate patch. Findings so far:
+
+- Entries and proposals are gossiped once. A peer whose session was not up yet never sees
+  them, and nothing sends them again, so each validator sits on only its own registration.
+- Re-offering pending entries fixes that (all three validators then hold all three entries)
+  but does not by itself finalize: under `one-vote` a validator votes once per height, so
+  proposals made from different views can split the votes, and with three validators a split
+  cannot recover. Under `locking` the round messages need their own retransmission.
+- The in-process multi-node tests pass because their transport delivers every message.
+
+**What to do today:** run a single operator validator and add validators later through
+governance (that topology is verified above), or bring all validators up together and confirm
+height rises with `darm_status` on each. If height stays 0 after a minute, stop all validators
+and start them again together. This needs a proper fix in the consensus layer (retransmission
+of consensus messages), which is open work.
+
+### Still not verified
+
+- **Inference with a real model.** The headless build used here has no native model runtime
+  (`dynamic-native-runtime` is off) and the lab could not download weights (Hugging Face and
+  model registries are not reachable from it). To verify it, build `mesh-llm` with default
+  features on a machine that can download a model, then run `mesh-llm serve --model <model>`
+  and call the `darm` virtual model on port 9337.
+- **The deployed GitHub Pages site.** The lab cannot reach `github.io`. The Pages workflow now
+  has a `smoke` job that checks the live site after every deploy (pages and assets, config,
+  404 routing, and each listed archive's CORS). Its result appears in the Actions run.
+- **A real mobile browser** and the installed phone app: open `/join/` and `/companion/` on a
+  phone after the first deploy.
+
+## Visitor presence (optional, off by default)
+
+The monitor has a **Show me as a visitor** switch. It is off on every page load and nothing
+is remembered. When on, the page sends an anonymous heartbeat (a random id for this tab,
+every 20 seconds) to the archives it reads, so everyone viewing the monitor sees how many
+visitors are online, how many networks and how many nodes are connected. Turning it off or
+closing the page removes the visitor at once.
+
+It is deliberately the weakest kind of presence: anonymous, held in memory for 60 seconds,
+capped (5,000 visitors; 300 new per minute), and unverified. Anyone can post a heartbeat, so
+the count is a convenience, not evidence, and visitors are not network nodes (those come from
+the signed ledger). The operator turns it on per archive:
+
+```bash
+darm-node serve ... --presence        # or DARM_NODE_PRESENCE=1; without it the routes answer 404
+```
+
+`GET /v1/presence` returns only the count (`{"enabled":true,"visitors":3,"ttl_s":60,"verified":false}`);
+`POST /v1/presence` takes `{"id":"<32 lowercase hex>","on":true|false}`. The `--cors-origins`
+list already covers it (same origins as device companions).

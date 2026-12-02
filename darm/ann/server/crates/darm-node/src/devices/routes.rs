@@ -25,6 +25,7 @@ const MAX_ACTIVITY: usize = 200;
 
 pub fn routes(state: AppState) -> Router {
     Router::new()
+        .route("/v1/presence", get(presence_count).post(presence_beat))
         .route("/v1/devices", post(enroll))
         .route("/v1/devices/{node}", get(get_device))
         .route("/v1/devices/{node}/wallet", get(wallet_view))
@@ -230,4 +231,77 @@ async fn post_receipt(
         StatusCode::OK
     };
     Ok((status, Json(json!(work))))
+}
+
+const MAX_PRESENCE_BODY: usize = 256;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceBody {
+    id: String,
+    /// `false` removes the visitor at once (tab closed or toggle switched off).
+    on: bool,
+}
+
+fn presence_of(
+    state: &AppState,
+) -> ApiResult<&std::sync::Arc<std::sync::Mutex<crate::presence::Presence>>> {
+    state.presence.as_ref().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "presence is not enabled on this archive".into(),
+        )
+    })
+}
+
+/// Aggregate only: how many opted-in visitors are listed right now. The ids
+/// are never served. `verified: false` because anyone can post a heartbeat.
+async fn presence_count(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    read_auth(&state, &headers)?;
+    let visitors = presence_of(&state)?
+        .lock()
+        .expect("presence lock")
+        .count(now_ms());
+    Ok(Json(json!({
+        "enabled": true,
+        "visitors": visitors,
+        "ttl_s": crate::presence::TTL_MS / 1000,
+        "verified": false,
+    })))
+}
+
+async fn presence_beat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    read_auth(&state, &headers)?;
+    let presence = presence_of(&state)?;
+    if body.len() > MAX_PRESENCE_BODY {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body too large".into(),
+        ));
+    }
+    let body: PresenceBody = serde_json::from_slice(&body).map_err(|e| bad_json(&e))?;
+    let id = crate::presence::parse_id(&body.id).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "id must be 32 lowercase hex characters".into(),
+        )
+    })?;
+    let mut presence = presence.lock().expect("presence lock");
+    let now = now_ms();
+    if !body.on {
+        presence.leave(&id, now);
+    } else if presence.beat(id, now) == crate::presence::Heartbeat::Busy {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many new visitors right now; try again shortly".into(),
+        ));
+    }
+    Ok(Json(json!({"ok": true, "visitors": presence.count(now)})))
 }

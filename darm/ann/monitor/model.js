@@ -265,6 +265,35 @@
     };
   }
 
+  /// Distinct networks among the archives that answered, by chain id. Two
+  /// archives of one chain are one network.
+  function networkCount(model) {
+    const ids = new Set();
+    for (const source of model.sources.values()) {
+      if (source.ok && source.info) ids.add(source.info.chainId);
+    }
+    return ids.size;
+  }
+
+  /// Combine per-archive visitor counts. A visitor is announced to every
+  /// archive, so adding the counts would double count: the largest is the
+  /// honest lower bound. Anything that is not a small count is ignored.
+  function visitorTotal(counts) {
+    let best = null;
+    for (const value of counts) {
+      const n = count(value, 100000);
+      if (n !== null && (best === null || n > best)) best = n;
+    }
+    return best;
+  }
+
+  /// A random per-tab visitor id: 128 random bits as 32 lowercase hex
+  /// characters. It identifies nothing but this tab's current opt-in.
+  function newVisitorId(randomBytes) {
+    const bytes = randomBytes(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   /// Fill a model with clearly synthetic nodes for previewing the visual.
   /// Ids are derived from a counter, never from real data, and the model is
   /// flagged so the page can label everything as simulated.
@@ -325,6 +354,9 @@
     markError,
     quorumWeight,
     summary,
+    networkCount,
+    visitorTotal,
+    newVisitorId,
     simulate,
     simulateBlock,
     sourceId,
