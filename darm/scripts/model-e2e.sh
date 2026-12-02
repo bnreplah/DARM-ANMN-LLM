@@ -84,12 +84,19 @@ PID=$!
 
 echo "waiting up to ${READY_TIMEOUT}s for $MODEL to load"
 deadline=$(( $(date +%s) + READY_TIMEOUT ))
-until curl -fsS -m 5 "$API/v1/models" 2>/dev/null | jq -e --arg m "$MODEL" '.data | map(.id) | index($m)' >/dev/null 2>&1; do
+# The model is listed under whatever id the node gives it (a downloaded GGUF is
+# served as local-gguf/sha256-...), not necessarily the catalog name, so wait for
+# any concrete model beside the `darm` virtual one and use the id it reports.
+concrete_model() {
+  curl -fsS -m 5 "$API/v1/models" 2>/dev/null | jq -r '[.data[].id | select(. != "darm")][0] // empty' 2>/dev/null
+}
+MODEL_ID=""
+until MODEL_ID="$(concrete_model)"; [ -n "$MODEL_ID" ]; do
   kill -0 "$PID" 2>/dev/null || fail "mesh-llm exited before the model was ready (is this build compiled with a native runtime?)"
-  [ "$(date +%s)" -lt "$deadline" ] || fail "model $MODEL was not ready within ${READY_TIMEOUT}s"
+  [ "$(date +%s)" -lt "$deadline" ] || fail "no concrete model was listed within ${READY_TIMEOUT}s"
   sleep 5
 done
-echo "ok    model is listed by /v1/models"
+echo "ok    model is listed by /v1/models as $MODEL_ID"
 
 curl -fsS -m 10 "$API/v1/models" | jq -e '.data | map(.id) | index("darm")' >/dev/null \
   || fail "the darm virtual model is not advertised"
@@ -104,9 +111,9 @@ chat() { # model, prompt, extra json for the request, header file
 content() { jq -r '.choices[0].message.content // empty'; }
 
 # 1. the concrete model answers
-out=$(chat "$MODEL" "Reply with the single word: pong" '{}' "$WORKDIR/h1.txt" | content) || fail "concrete model request failed"
+out=$(chat "$MODEL_ID" "Reply with the single word: pong" '{}' "$WORKDIR/h1.txt" | content) || fail "concrete model request failed"
 [ -n "${out// }" ] || fail "concrete model returned an empty answer"
-echo "ok    $MODEL answered: $(printf '%s' "$out" | head -c 60)"
+echo "ok    $MODEL_ID answered: $(printf '%s' "$out" | head -c 60)"
 
 # 2. the darm virtual model answers and remembers
 NS="ci-$(date +%s)"
