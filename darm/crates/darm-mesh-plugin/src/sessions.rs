@@ -110,6 +110,11 @@ impl Sessions {
         self.sessions.get(peer).map(Session::peer)
     }
 
+    /// The DARM nodes this node currently has an established session with.
+    pub fn proven_peers(&self) -> Vec<NodeId> {
+        self.sessions.values().map(Session::peer).collect()
+    }
+
     /// Smoothed RTT to the mesh peer whose session proved `node`.
     pub fn rtt_to(&self, node: &NodeId) -> Option<f64> {
         self.sessions

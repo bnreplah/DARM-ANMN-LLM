@@ -356,7 +356,7 @@ Tokens are 256-bit, in files with mode 0600, and never in URLs or command lines.
 | Join page or monitor cannot reach the archive | Archive must be HTTPS (http only for localhost) and list the site origin in `--cors-origins` (exact origin, no path). A private archive needs a read token (Settings). |
 | `kit-cli: that site lists no archive` | Same cause: `DARM_MONITOR_NODES` is unset. Use `--archive`. |
 | `cargo` fails on `sccache` | `export RUSTC_WRAPPER=` |
-| Height stays 0 on a 3-validator chain | Validators must reach each other through the mesh and all three must run the same `DARM_CHAIN_NAME` and `DARM_VALIDATORS`. Start them together; a staggered start can stall (see *Known defect* below): stop all and restart together. Check `darm_status` on each. |
+| Height stays 0 on a 3-validator chain | Validators must reach each other through the mesh and all three must run the same `DARM_CHAIN_NAME` and `DARM_VALIDATORS`. Check `darm_status` on each. Before the quorum-wait fix, a staggered start stalled (see *Staggered multi-validator start*); with it, `one-vote` converges within about a minute and `locking` within a few. |
 | Phone or node is "not contributing" | Owner policy: phones contribute only while charging, unmetered and cool. See `darm_compute_status`. |
 | `darm-harness` cannot connect | Its default is the console port `127.0.0.1:3131`; set `DARM_MESH_URL` otherwise. |
 
@@ -373,32 +373,34 @@ the invite token, and each one's DARM node id matched its key file.
 | Joining a mesh with an invite token | Verified: `joined mesh`, 3 direct peers, DARM sessions established (handshake, sealed gossip) |
 | Starter kit (`kit-cli.mjs`) on a fresh device | Verified: genesis matched, no archive URL and no secret in `darm-join.env`, `join.sh` started `mesh-llm`, device came up as role `worker`. The generator refuses plain `http` to a non-localhost archive, as designed |
 | Compute adverts across peers | Verified: each node advertised its CPU and the pool counted the other peers |
-| 3 validators finalizing blocks and a shared memory (`darm_memory_store` with `"share": true`) | Verified when the validators come up together: height rose on all three, the memory was `finalized` and searchable on a different validator, and the archive mirrored the same head (height 4, 1 committed memory) |
+| 3 validators finalizing blocks and a shared memory (`darm_memory_store` with `"share": true`) | Verified (together and, after the fix, staggered starts): height rose on all three, the memory was `finalized` and searchable on a different validator, and the archive mirrored the same head (height 4, 1 committed memory) |
 | 1 validator plus joining workers | Verified: the validator finalized a shared memory and the archive mirrored it; workers joined as `worker`. Ledger gossip is off with a single validator, so workers do not receive the ledger |
 | Opt-in visitor presence on the monitor (two browser sessions) | Verified: off by default; one visitor's opt-in appears for the other; counts follow toggles; no console errors |
 | Post-deploy smoke test of the Pages site | Script and workflow job added; exercised against the local build. It runs for real on the first deploy (see below) |
 
-### Known defect found by this testing: staggered multi-validator start
+### Staggered multi-validator start (found by this testing, then fixed)
 
-With **three validators**, finality was **not reliable** when they did not all start together.
-Out of about twelve cold starts, one reached finality; starting validator 1 alone for 22 to 90
-seconds and then joining the other two stalled every other time (height 0, entries pending,
-rounds climbing) under both `one-vote` and `locking` consensus, and with the original code as
-well as with a candidate patch. Findings so far:
+With **three validators**, finality was **not reliable** when they did not all start
+together: about 1 cold start in 12 reached finality; the rest stalled at height 0 with entries
+pending, under both `one-vote` and `locking` consensus. Cause: a vote is spent the moment it
+is cast, and a validator that proposed or voted before it could reach a quorum spent its vote
+on a block the others never saw. The others voted for a different block, and with three
+validators (all three votes needed) the split could never recover. The in-process multi-node
+tests missed it because their transport delivers every message and connects everyone first.
 
-- Entries and proposals are gossiped once. A peer whose session was not up yet never sees
-  them, and nothing sends them again, so each validator sits on only its own registration.
-- Re-offering pending entries fixes that (all three validators then hold all three entries)
-  but does not by itself finalize: under `one-vote` a validator votes once per height, so
-  proposals made from different views can split the votes, and with three validators a split
-  cannot recover. Under `locking` the round messages need their own retransmission.
-- The in-process multi-node tests pass because their transport delivers every message.
+The fix: a validator now waits to propose, vote or count rounds until its established sessions
+reach a quorum of validators (itself included); under `one-vote` a candidate that arrived
+earlier is kept and voted on once a quorum is reachable; and while a height is stuck, pending
+entries are offered again every few seconds. Two in-process regression tests reproduce the
+split (a validator runs alone through every round, two others meet, it joins last) and fail
+without the fix.
 
-**What to do today:** run a single operator validator and add validators later through
-governance (that topology is verified above), or bring all validators up together and confirm
-height rises with `darm_status` on each. If height stays 0 after a minute, stop all validators
-and start them again together. This needs a proper fix in the consensus layer (retransmission
-of consensus messages), which is open work.
+Re-measured in the lab (3 validators, direct QUIC, validator 1 up alone for 10 to 90 seconds,
+then the others join): `one-vote` **7 of 7** runs reached finality within 90 seconds, and a
+shared memory then finalized on all three and reached the archive. `locking` reached finality
+in every run observed for four minutes, usually within 90 seconds, but can take longer
+because its round timeouts grow. If height stays at 0 after a few minutes, check
+`darm_status` on each validator and restart them together.
 
 ### Still not verified
 
