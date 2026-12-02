@@ -44,12 +44,16 @@ fail() {
   echo "---- /v1/models right now" >&2
   curl -fsS -m 10 "$API/v1/models" 2>&1 | head -c 1500 >&2 || true
   echo >&2
-  echo "---- model, download, runtime and error lines from the whole node log" >&2
+  echo "---- last model-load progress line" >&2
+  sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | grep -a 'Opening native model' | tail -n 1 | cut -c1-200 >&2 || true
+  echo "---- last 60 distinct model, runtime and error lines (progress and polling noise removed)" >&2
   sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null \
-    | grep -aiE 'download|hugging|model|runtime|load|fail|error|warn|reject|unsupported' \
-    | grep -aviE 'event_system_health|model listing|request completed' \
+    | grep -aiE 'download|hugging|model|runtime|load|fail|error|warn|reject|unsupported|panic|abort|killed|memory' \
+    | grep -aviE 'event_system_health|model listing|request completed|Opening native model' \
     | sed -E 's/^[│┌└ ]*[0-9]{2}:[0-9]{2}:[0-9]{2} +//' \
-    | awk '!seen[$0]++' | head -n 80 | cut -c1-300 >&2 || true
+    | awk '!seen[$0]++' | tail -n 60 | cut -c1-300 >&2 || true
+  echo "---- is mesh-llm still running, and its memory" >&2
+  { ps -o pid,rss,etime,stat,args -C mesh-llm 2>/dev/null | cut -c1-200; free -m 2>/dev/null | head -2; } >&2 || true
   echo "---- last 25 lines of $LOG" >&2
   tail -n 25 "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 >&2 || true
   exit 1
