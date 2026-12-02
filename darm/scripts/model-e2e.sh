@@ -11,7 +11,8 @@
 # Environment (all optional):
 #   MESH_LLM        path to a mesh-llm built WITH a native runtime   (default: mesh-llm on PATH)
 #   MODEL           catalog name of a small model                    (default: Qwen2.5-0.5B-Instruct-Q4_K_M, ~400 MB)
-#   READY_TIMEOUT   seconds to wait for the model to download+load   (default: 1500)
+#   READY_TIMEOUT   seconds to wait for the downloaded model to load       (default: 1500)
+#   DOWNLOAD_TIMEOUT seconds allowed for the explicit download step          (default: 900)
 #   WORKDIR         where state and logs go                          (default: a temp dir)
 #   KEEP_HOME=1     use your real HOME instead of an isolated one. Needed when the
 #                   native runtime was installed under your HOME (as CI does);
@@ -46,7 +47,9 @@ fail() {
   echo "---- model, download, runtime and error lines from the whole node log" >&2
   sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null \
     | grep -aiE 'download|hugging|model|runtime|load|fail|error|warn|reject|unsupported' \
-    | grep -aviE 'event_system_health|model listing|request completed' | head -n 80 | cut -c1-300 >&2 || true
+    | grep -aviE 'event_system_health|model listing|request completed' \
+    | sed -E 's/^[│┌└ ]*[0-9]{2}:[0-9]{2}:[0-9]{2} +//' \
+    | awk '!seen[$0]++' | head -n 80 | cut -c1-300 >&2 || true
   echo "---- last 25 lines of $LOG" >&2
   tail -n 25 "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 >&2 || true
   exit 1
@@ -61,11 +64,21 @@ fi
 export DARM_DATA_DIR="$WORKDIR/darm"
 export DARM_SHARE=1            # remembered exchanges are shared (and finalized by this single validator)
 
+# Download first, on its own: a stalled or refused download then fails here with
+# its own output instead of showing up as a model that never becomes ready.
+echo "downloading $MODEL (up to ${DOWNLOAD_TIMEOUT:-900}s)"
+if ! timeout "${DOWNLOAD_TIMEOUT:-900}" "$MESH_LLM" download "$MODEL" >"$WORKDIR/download.log" 2>&1; then
+  echo "FAIL: could not download $MODEL" >&2
+  sed 's/\x1b\[[0-9;]*m//g' "$WORKDIR/download.log" | tail -n 40 | cut -c1-300 >&2
+  exit 1
+fi
+echo "ok    downloaded: $(sed 's/\x1b\[[0-9;]*m//g' "$WORKDIR/download.log" | tail -n 1 | cut -c1-120)"
+
 echo "starting $MESH_LLM serve --model $MODEL (work dir $WORKDIR)"
 "$MESH_LLM" serve --model "$MODEL" --port 9337 --console 3131 >"$LOG" 2>&1 &
 PID=$!
 
-echo "waiting up to ${READY_TIMEOUT}s for $MODEL to download and load"
+echo "waiting up to ${READY_TIMEOUT}s for $MODEL to load"
 deadline=$(( $(date +%s) + READY_TIMEOUT ))
 until curl -fsS -m 5 "$API/v1/models" 2>/dev/null | jq -e --arg m "$MODEL" '.data | map(.id) | index($m)' >/dev/null 2>&1; do
   kill -0 "$PID" 2>/dev/null || fail "mesh-llm exited before the model was ready (is this build compiled with a native runtime?)"
