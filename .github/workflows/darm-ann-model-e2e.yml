@@ -81,7 +81,7 @@ jobs:
           # Passed through the environment, never interpolated into the script.
           MODEL: ${{ inputs.model }}
           MESH_LLM: ${{ github.workspace }}/target/release/mesh-llm
-          READY_TIMEOUT: "1800"
+          READY_TIMEOUT: "900"
           # The runtime was installed under this runner's HOME in the step above.
           KEEP_HOME: "1"
         run: |

@@ -40,8 +40,15 @@ cleanup() {
 }
 fail() {
   echo "FAIL: $*" >&2
-  echo "---- last 60 lines of $LOG" >&2
-  tail -n 60 "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' >&2 || true
+  echo "---- /v1/models right now" >&2
+  curl -fsS -m 10 "$API/v1/models" 2>&1 | head -c 1500 >&2 || true
+  echo >&2
+  echo "---- model, download, runtime and error lines from the whole node log" >&2
+  sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null \
+    | grep -aiE 'download|hugging|model|runtime|load|fail|error|warn|reject|unsupported' \
+    | grep -aviE 'event_system_health|model listing|request completed' | head -n 80 | cut -c1-300 >&2 || true
+  echo "---- last 25 lines of $LOG" >&2
+  tail -n 25 "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 >&2 || true
   exit 1
 }
 trap cleanup EXIT
