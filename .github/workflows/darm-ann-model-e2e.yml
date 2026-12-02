@@ -1,0 +1,90 @@
+name: DARM-ANN model e2e (small real model)
+
+# Runs a real, small LLM (Qwen2.5-0.5B-Instruct, about 400 MB) through one
+# mesh-llm node with the DARM plugin and checks the whole path: the model
+# answers, the `darm` virtual model answers and remembers the exchange, the
+# memory is searchable (finalization is reported, not asserted), and a related request recalls it.
+#
+# It downloads a native runtime and model weights, so it is NOT part of the
+# per-PR checks. It runs weekly, on demand, and on pull requests that change
+# the test itself. See darm/scripts/model-e2e.sh for what each step asserts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Catalog name of a small model
+        default: Qwen2.5-0.5B-Instruct-Q4_K_M
+        required: false
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - darm/scripts/model-e2e.sh
+      - .github/workflows/darm-ann-model-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darm-model-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The upstream .cargo/config.toml wraps rustc with sccache, which these
+  # runners do not install. An empty wrapper disables it.
+  RUSTC_WRAPPER: ""
+
+jobs:
+  model-e2e:
+    name: real model through a DARM node
+    # Pinned: the native runtime packaging enforces a glibc floor of 2.39
+    # (Ubuntu 24.04), and `ubuntu-latest` now has a newer glibc, so a runtime
+    # built there is rejected.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+      - name: build mesh-llm with a native runtime (headless, no embedded web UI)
+        run: cargo build --release --locked -p mesh-llm --no-default-features --features dynamic-native-runtime
+      # The prebuilt runtimes published with a release are built for that
+      # release's Skippy ABI; this checkout can be ahead of them, and then
+      # `mesh-llm runtime install` rejects every candidate ("Skippy ABI
+      # mismatch"). Building the runtime from this checkout always matches.
+      - name: install runtime build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf ninja-build cmake
+          # The repo's packaging scripts run their automation through `just`.
+          command -v just >/dev/null || cargo install just --locked
+          # Its recipes also refuse to run without sccache on the PATH (it is not
+          # used to wrap rustc here: RUSTC_WRAPPER above stays empty).
+          command -v sccache >/dev/null || cargo install sccache --locked
+      - name: build the native runtime (CPU) from this checkout
+        env:
+          CI: "true"
+          MESH_SDK_NATIVE_RUNTIME_BUILD_FALLBACK: "1"
+        run: |
+          set -euo pipefail
+          runtime_dir="$(scripts/ci-prepare-native-runtime.sh "$RUNNER_TEMP/native-runtime" cpu)"
+          echo "RUNTIME_DIR=$runtime_dir" >> "$GITHUB_ENV"
+      - name: install the native runtime
+        run: target/release/mesh-llm runtime install --bundle-dir "$RUNTIME_DIR"
+      - name: run the e2e test
+        env:
+          # Passed through the environment, never interpolated into the script.
+          MODEL: ${{ inputs.model }}
+          MESH_LLM: ${{ github.workspace }}/target/release/mesh-llm
+          READY_TIMEOUT: "900"
+          # The runtime was installed under this runner's HOME in the step above.
+          KEEP_HOME: "1"
+        run: |
+          set -euo pipefail
+          export MODEL="${MODEL:-Qwen2.5-0.5B-Instruct-Q4_K_M}"
+          darm/scripts/model-e2e.sh
