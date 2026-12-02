@@ -376,7 +376,8 @@ the invite token, and each one's DARM node id matched its key file.
 | 3 validators finalizing blocks and a shared memory (`darm_memory_store` with `"share": true`) | Verified (together and, after the fix, staggered starts): height rose on all three, the memory was `finalized` and searchable on a different validator, and the archive mirrored the same head (height 4, 1 committed memory) |
 | 1 validator plus joining workers | Verified: the validator finalized a shared memory and the archive mirrored it; workers joined as `worker`. Ledger gossip is off with a single validator, so workers do not receive the ledger |
 | Opt-in visitor presence on the monitor (two browser sessions) | Verified: off by default; one visitor's opt-in appears for the other; counts follow toggles; no console errors |
-| Post-deploy smoke test of the Pages site | Script and workflow job added; exercised against the local build. It runs for real on the first deploy (see below) |
+| Post-deploy smoke test of the Pages site | Verified on the first real deploy: the `smoke` job passed 6 of 6 checks against the live site from GitHub's runner (pages and assets, config, join config, 404 routing). The archive CORS check only runs once `DARM_MONITOR_NODES` lists an archive; the live config listed none |
+| A real LLM through a DARM node | Verified in CI (`darm-ann-model-e2e.yml`, weekly and on demand): Qwen2.5-0.5B-Instruct on a runtime built from the checkout answered; the `darm` virtual model answered, remembered the exchange, the memory was searchable, and a related request recalled it. Finalization is reported, not asserted (the passing run showed it not yet finalized) |
 
 ### Staggered multi-validator start (found by this testing, then fixed)
 
@@ -404,16 +405,15 @@ because its round timeouts grow. If height stays at 0 after a few minutes, check
 
 ### Still not verified
 
-- **Inference with a real model.** The headless build used here has no native model runtime
-  (`dynamic-native-runtime` is off) and the lab could not download weights (Hugging Face and
-  model registries are not reachable from it). To verify it, build `mesh-llm` with default
-  features on a machine that can download a model, then run `mesh-llm serve --model <model>`
-  and call the `darm` virtual model on port 9337.
-- **The deployed GitHub Pages site.** The lab cannot reach `github.io`. The Pages workflow now
-  has a `smoke` job that checks the live site after every deploy (pages and assets, config,
-  404 routing, and each listed archive's CORS). Its result appears in the Actions run.
 - **A real mobile browser** and the installed phone app: open `/join/` and `/companion/` on a
-  phone after the first deploy.
+  phone. The site is deployed; only the phone check is left.
+- **Archive CORS on the live site.** Set the `DARM_MONITOR_NODES` repository variable to your
+  public HTTPS archive URL, re-run the Pages workflow, and the `smoke` job will check that the
+  archive allows the site's origin.
+- **Finalization of a remembered exchange in the real-model test**, and `darm-harness tower`
+  against a real benchmark.
+- **Anything beyond one node with a real model:** the model test uses a single node. A real
+  model served across several validators has not been exercised.
 
 ## Visitor presence (optional, off by default)
 
