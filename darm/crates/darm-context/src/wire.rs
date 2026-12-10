@@ -52,7 +52,7 @@ pub struct ChunkMsg {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CtxWire {
     Head {
-        head: SignedHead,
+        head: Box<SignedHead>,
     },
     /// At most 256 buckets.
     Digest {

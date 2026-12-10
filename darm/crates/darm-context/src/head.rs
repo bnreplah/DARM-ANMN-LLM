@@ -21,6 +21,10 @@ pub struct NamespaceHead {
     /// Head of the hash-chained audit log and its length.
     pub audit_head: Hash32,
     pub audit_len: u64,
+    /// Checkpoint root of the tiered cortex (graph snapshot, chain heads,
+    /// vector roots); `Hash32::ZERO` when no cortex is attached.
+    pub cortex_root: Hash32,
+    pub cortex_epoch: u64,
     pub created_ms: u64,
 }
 

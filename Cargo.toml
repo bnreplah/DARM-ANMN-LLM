@@ -87,6 +87,7 @@ members = [
     "darm/crates/darm-compute",
     "darm/crates/darm-vector",
     "darm/crates/darm-context",
+    "darm/crates/darm-cortex",
     "darm/crates/darm-orchestrator",
     "tools/trajectory-reader",
 ]

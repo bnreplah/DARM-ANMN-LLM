@@ -32,6 +32,7 @@ pub use audit::*;
 pub use blob::*;
 pub use catalog::*;
 pub use embed::*;
+pub use engine::*;
 pub use error::*;
 pub use head::*;
 pub use namespace::*;

@@ -46,6 +46,8 @@ pub struct Weights {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphExpand {
     pub kind: RelationKind,
+    /// Also follow learned (weighted) pathways from the pinned epoch snapshot.
+    pub learned: bool,
     /// 1..=2
     pub depth: u8,
 }
@@ -138,6 +140,8 @@ pub struct QueryResult {
     /// Catalog root the query ran against: same profile + same root = same hits.
     pub state_root: Hash32,
     pub vector_assisted: bool,
+    /// Pathway snapshot epoch used (0 = none); part of reproducibility.
+    pub epoch: u64,
     pub hits: Vec<ScoredSegment>,
 }
 
