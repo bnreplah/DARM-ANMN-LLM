@@ -2383,6 +2383,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "darm-context"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-core",
+ "darm-memory",
+ "darm-vector",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "darm-core"
 version = "0.1.0"
 dependencies = [
@@ -2396,6 +2410,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "darm-cortex"
+version = "0.1.0"
+dependencies = [
+ "darm-context",
+ "darm-core",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2426,10 +2450,14 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "darm-compute",
+ "darm-context",
  "darm-core",
+ "darm-cortex",
  "darm-memory",
+ "darm-orchestrator",
  "darm-protocol",
  "darm-swarm",
+ "darm-vector",
  "getrandom 0.3.4",
  "mesh-llm-plugin",
  "reqwest 0.13.5",
@@ -2439,6 +2467,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "darm-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-context",
+ "darm-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2464,6 +2505,18 @@ version = "0.1.0"
 dependencies = [
  "darm-core",
  "serde",
+]
+
+[[package]]
+name = "darm-vector"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8800,9 +8853,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

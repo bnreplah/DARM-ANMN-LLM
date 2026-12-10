@@ -85,6 +85,10 @@ members = [
     "darm/crates/darm-fabric",
     "darm/crates/darm-protocol",
     "darm/crates/darm-compute",
+    "darm/crates/darm-vector",
+    "darm/crates/darm-context",
+    "darm/crates/darm-cortex",
+    "darm/crates/darm-orchestrator",
     "tools/trajectory-reader",
 ]
 default-members = [
