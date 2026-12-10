@@ -11,8 +11,16 @@ use darm_core::Hash32;
 use darm_core::canonical::Canonical;
 use darm_core::merkle::{self, Proof, Side};
 
+/// Chunk size, part of the blob id formula (changing it changes every id).
 pub const CHUNK_BYTES: usize = 16 * 1024;
+/// Most chunks per blob (so blobs are at most 16 MiB).
 pub const MAX_CHUNKS: usize = 1024;
+/// `CHUNK_BYTES` as it is hashed into the id.
+const CHUNK_SIZE_U32: u32 = 16 * 1024;
+/// A Merkle path never needs more than this many steps for `MAX_CHUNKS`
+/// leaves (2^10); bounds the work done on a hostile proof before it is replayed.
+const MAX_PATH_STEPS: usize = 64;
+const _: () = assert!(CHUNK_SIZE_U32 as usize == CHUNK_BYTES);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkedBlob {
@@ -62,7 +70,7 @@ pub fn chunk(bytes: &[u8], max_chunks: usize) -> Result<ChunkedBlob> {
     }
     let chunk_hashes: Vec<Hash32> = bytes.chunks(CHUNK_BYTES).map(chunk_hash).collect();
     let len = u64::try_from(bytes.len()).map_err(|_| ContextError::LimitExceeded("blob len"))?;
-    let id = blob_id(len, CHUNK_BYTES as u32, &chunk_hashes);
+    let id = blob_id(len, CHUNK_SIZE_U32, &chunk_hashes);
     Ok(ChunkedBlob {
         id,
         len,
@@ -131,7 +139,11 @@ pub fn verify_chunk(
     let Some((start, end)) = chunk_span(len, index) else {
         return fail("chunk index");
     };
-    if u64::try_from(data.len()).ok() != Some(end - start) {
+    // SECURITY: bound the hostile path BEFORE folding it.
+    if proof.proof.path.len() > MAX_PATH_STEPS {
+        return fail("proof shape");
+    }
+    if u64::try_from(data.len()).ok() != Some(end.saturating_sub(start)) {
         return fail("chunk length");
     }
     if u64::from(proof.chunk_count) != count
@@ -145,7 +157,7 @@ pub fn verify_chunk(
     if !darm_vector::verify_indexed(&root, &leaf, &proof.proof, count) {
         return fail("merkle path");
     }
-    if id_from_root(len, CHUNK_BYTES as u32, &root) != *id {
+    if id_from_root(len, CHUNK_SIZE_U32, &root) != *id {
         return fail("blob id");
     }
     Ok(())
@@ -229,6 +241,6 @@ mod tests {
         verify_chunk(&blob.id, 5, 0, b"hello", &proof).unwrap();
         assert!(chunk(b"", MAX_CHUNKS).is_err());
         assert!(chunk(&data(CHUNK_BYTES * 3), 2).is_err());
-        assert_eq!(blob.id, blob_id(5, CHUNK_BYTES as u32, &blob.chunk_hashes));
+        assert_eq!(blob.id, blob_id(5, CHUNK_SIZE_U32, &blob.chunk_hashes));
     }
 }

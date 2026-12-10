@@ -2,7 +2,7 @@
 
 use crate::error::{ContextError, Result};
 use crate::namespace::NamespaceName;
-use crate::policy::Principal;
+use crate::policy::{Op, Principal};
 use crate::reference::{ContextId, ContextRef, find_refs};
 use crate::store::ContextStore;
 
@@ -39,12 +39,12 @@ fn defang(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     for (i, _) in lower.match_indices('<') {
-        let rest = lower.get(i + 1..).unwrap_or("").trim_start();
+        let rest = lower.get(i.saturating_add(1)..).unwrap_or("").trim_start();
         let rest = rest.strip_prefix('/').unwrap_or(rest).trim_start();
         if rest.starts_with(FENCE) {
             out.push_str(text.get(last..i).unwrap_or(""));
             out.push_str("&lt;");
-            last = i + 1;
+            last = i.saturating_add(1);
         }
     }
     out.push_str(text.get(last..).unwrap_or(""));
@@ -81,7 +81,13 @@ fn try_expand(
     let mut best = Outcome::Other("notfound");
     for ns in opts.namespaces.iter().take(8) {
         if opts.remote_inference && !store.policy().policy(ns).remote_inference {
-            if store.contains(ns, &r.id) {
+            // SECURITY: answer "denied" only to a principal who could read
+            // `ns` anyway. For anyone else `contains` would be an existence
+            // oracle for hashes in namespaces they have no access to; they get
+            // the same `Denied` they would get from `resolve`, whether or not
+            // the blob exists.
+            let may_read = store.policy().check(who, ns, Op::Read, 0).is_ok();
+            if !may_read || store.contains(ns, &r.id) {
                 best = Outcome::Denied;
             }
             continue;
@@ -89,15 +95,23 @@ fn try_expand(
         match store.resolve(who, ns, r, now_ms) {
             Ok(res) => {
                 let text = defang(&clean(&res.bytes));
-                let body: String = text.chars().take(budget).collect();
                 let status = if res.anchored {
                     "verified"
                 } else {
                     "unverified"
                 };
-                return Outcome::Block(format!(
-                    "<{FENCE} ref=\"{r}\" status=\"{status}\">\n{body}\n</{FENCE}>"
-                ));
+                let head = format!("<{FENCE} ref=\"{r}\" status=\"{status}\">\n");
+                let tail = format!("\n</{FENCE}>");
+                // SECURITY: the fence counts against the budget, so the total
+                // of all blocks never exceeds `budget_chars`.
+                let room = budget
+                    .saturating_sub(head.chars().count())
+                    .saturating_sub(tail.chars().count());
+                if room == 0 {
+                    return Outcome::Other("budget");
+                }
+                let body: String = text.chars().take(room).collect();
+                return Outcome::Block(format!("{head}{body}{tail}"));
             }
             Err(ContextError::Denied(_)) => best = Outcome::Denied,
             Err(ContextError::Missing(_)) => return Outcome::Missing,
@@ -148,7 +162,7 @@ pub fn expand_text(
         match outcome {
             Outcome::Block(b) => {
                 budget = budget.saturating_sub(b.chars().count());
-                report.resolved += 1;
+                report.resolved = report.resolved.saturating_add(1);
                 out.push_str(&b);
             }
             Outcome::Missing => {
@@ -158,7 +172,7 @@ pub fn expand_text(
                 out.push_str(&placeholder(r, "missing"));
             }
             Outcome::Denied => {
-                report.denied += 1;
+                report.denied = report.denied.saturating_add(1);
                 out.push_str(&placeholder(r, "denied"));
             }
             Outcome::Other(code) => out.push_str(&placeholder(r, code)),

@@ -20,17 +20,26 @@ pub const MAX_RECORD_JSON_BYTES: usize = 2 * 1024 * 1024;
 /// Nesting cap for [`RecordBody::from_json`].
 pub const MAX_RECORD_JSON_DEPTH: usize = 8;
 
+/// Content-addressed record id (domain `vector-record` over the canonical
+/// bytes, which include the key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RecordId(pub Hash32);
 
+/// A record as supplied by a caller. UNTRUSTED until
+/// [`RecordBody::validate`] has passed against the target collection; the
+/// database does this on every write path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordBody {
+    /// Unique key in the collection, 1..=128 bytes, no control characters.
     pub key: String,
+    /// Optional hash of the payload blob.
     #[serde(default)]
     pub payload: Option<Hash32>,
+    /// At most 16 attributes (key `[a-z0-9_.-]{1,32}`, value at most 128 bytes).
     #[serde(default)]
     pub attrs: BTreeMap<String, String>,
+    /// Vectors by space name.
     #[serde(default)]
     pub vectors: BTreeMap<String, VectorValue>,
 }
@@ -125,6 +134,7 @@ impl RecordBody {
         Ok(c.finish())
     }
 
+    /// Content id. Fails like [`RecordBody::canonical`] on non-finite values.
     pub fn id(&self) -> Result<RecordId> {
         Ok(RecordId(Hash32::digest(
             "vector-record",
@@ -147,7 +157,10 @@ impl RecordBody {
     fn size_estimate(&self) -> usize {
         let mut size = 64usize.saturating_add(self.key.len());
         for (k, v) in &self.attrs {
-            size = size.saturating_add(8 + k.len() + v.len());
+            size = size
+                .saturating_add(8)
+                .saturating_add(k.len())
+                .saturating_add(v.len());
         }
         for (space, value) in &self.vectors {
             let items = match value {
@@ -159,7 +172,8 @@ impl RecordBody {
                     .fold(vs.len(), usize::saturating_add),
             };
             size = size
-                .saturating_add(16 + space.len())
+                .saturating_add(16)
+                .saturating_add(space.len())
                 .saturating_add(items.saturating_mul(4));
         }
         size

@@ -19,24 +19,33 @@ use darm_core::Hash32;
 /// Largest text handed to an embedder (the embedder is untrusted code too).
 pub const MAX_OVERLAY_TEXT_BYTES: usize = 16 * 1024;
 
+/// One overlay result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayHit {
+    /// Collection holding the record.
     pub collection: CollectionPath,
+    /// Record key.
     pub key: String,
+    /// Content id of the stored record.
     pub id: RecordId,
     /// `score * 1000`, rounded; integer, safe to hash.
     pub score_milli: i64,
+    /// Payload hash, if the record has one.
     pub payload: Option<Hash32>,
 }
 
 /// What an audit event records about an overlay call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayAudit {
+    /// Queried collection.
     pub collection: CollectionPath,
+    /// Queried space.
     pub space: String,
+    /// Embedder id of the space.
     pub embedder: String,
     /// `tree_root` of the queried collection at query time.
     pub tree_root: Hash32,
+    /// Matryoshka prefix used, if any.
     pub coarse_dim: Option<u32>,
 }
 
@@ -73,8 +82,14 @@ pub fn embed_checked(
         })
 }
 
-/// One overlay search over a collection subtree (`max_depth` 0 = just it).
+/// One overlay search over ONE collection (exact scope).
 /// The embedder id of the queried space is checked against `embedder`.
+///
+/// SECURITY: `text` and the embedder are untrusted (text is capped at
+/// [`MAX_OVERLAY_TEXT_BYTES`], output is checked); `k` is bounded by the
+/// database limits. The call is read only. Note that it recomputes the
+/// collection commitment (hashes every record id, O(records)) for the audit
+/// record, so do not expose it to unauthenticated high-rate callers.
 pub fn overlay_search(
     db: &VectorDb,
     collection: &CollectionPath,

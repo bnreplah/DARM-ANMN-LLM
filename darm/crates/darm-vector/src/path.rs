@@ -3,14 +3,21 @@
 use crate::error::{Result, VectorError};
 use serde::{Deserialize, Serialize};
 
+/// A validated collection path. Deserialisation goes through
+/// [`CollectionPath::parse`], so an instance is always well formed (ASCII
+/// `[a-z0-9_-]` segments, bounded depth and length).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CollectionPath(String);
 
 impl CollectionPath {
+    /// Most segments.
     pub const MAX_DEPTH: usize = 8;
+    /// Most bytes in a whole path.
     pub const MAX_BYTES: usize = 128;
+    /// Most direct children of one collection.
     pub const MAX_CHILDREN: usize = 64;
+    /// Most bytes in one segment.
     pub const MAX_SEGMENT: usize = 32;
 
     /// Parse an untrusted path. No leading/trailing slash, no empty segment.
@@ -20,7 +27,7 @@ impl CollectionPath {
         }
         let mut depth = 0usize;
         for segment in s.split('/') {
-            depth += 1;
+            depth = depth.saturating_add(1);
             let ok = !segment.is_empty()
                 && segment.len() <= Self::MAX_SEGMENT
                 && segment.bytes().all(|b| {
@@ -33,22 +40,27 @@ impl CollectionPath {
         Ok(Self(s.to_string()))
     }
 
+    /// The path text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    /// Segments in order.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('/')
     }
 
+    /// Number of segments (at least 1).
     pub fn depth(&self) -> usize {
         self.segments().count()
     }
 
+    /// Parent path, `None` for a root collection.
     pub fn parent(&self) -> Option<CollectionPath> {
         self.0.rsplit_once('/').map(|(p, _)| Self(p.to_string()))
     }
 
+    /// Child path; `name` is validated like any untrusted segment.
     pub fn child(&self, name: &str) -> Result<CollectionPath> {
         Self::parse(&format!("{}/{}", self.0, name))
     }

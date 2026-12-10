@@ -24,7 +24,11 @@ const MAX_IN_VALUES: usize = 16;
 /// Quantise a score to the integer ranking key (non-finite scores rank 0).
 pub(crate) fn to_nano(score: f64) -> i64 {
     if score.is_finite() {
-        (score.clamp(-9.0e9, 9.0e9) * NANO).round() as i64
+        // SECURITY: the clamp keeps the product within +-9e18, inside i64, and
+        // Rust's float to int `as` saturates, so this cannot wrap or panic.
+        #[allow(clippy::cast_possible_truncation)]
+        let key = (score.clamp(-9.0e9, 9.0e9) * NANO).round() as i64;
+        key
     } else {
         0
     }
@@ -216,14 +220,14 @@ fn sparse_dot(qi: &[u32], qv: &[f32], di: &[u32], dv: &[f32]) -> f64 {
     let mut sum = 0.0f64;
     while let (Some(a), Some(b)) = (qi.get(i), di.get(j)) {
         match a.cmp(b) {
-            Ordering::Less => i += 1,
-            Ordering::Greater => j += 1,
+            Ordering::Less => i = i.saturating_add(1),
+            Ordering::Greater => j = j.saturating_add(1),
             Ordering::Equal => {
                 if let (Some(x), Some(y)) = (qv.get(i), dv.get(j)) {
                     sum += f64::from(*x) * f64::from(*y);
                 }
-                i += 1;
-                j += 1;
+                i = i.saturating_add(1);
+                j = j.saturating_add(1);
             }
         }
     }
@@ -290,15 +294,15 @@ impl VectorDb {
         }
         let mut budget = Budget(0);
         let mut lists: Vec<Vec<Cand<'_>>> = vec![Vec::new(); plans.len()];
-        for (i, plan) in plans.iter().enumerate() {
+        for (slot, plan) in lists.iter_mut().zip(&plans) {
             if !plan.is_multi() {
-                lists[i] = scan(&views, plan, query, &mut budget)?;
+                *slot = scan(&views, plan, query, &mut budget)?;
             }
         }
         let pool = rescore_pool(&plans, &lists);
-        for (i, plan) in plans.iter().enumerate() {
+        for (slot, plan) in lists.iter_mut().zip(&plans) {
             if plan.is_multi() {
-                lists[i] = match &pool {
+                *slot = match &pool {
                     Some(pool) => rescore(&views, plan, query, pool, &mut budget)?,
                     None => scan(&views, plan, query, &mut budget)?,
                 };
@@ -386,13 +390,27 @@ fn keep_count(query: &Query, plan: &Plan<'_>) -> usize {
     query.k.saturating_mul(usize::from(plan.stage.oversample))
 }
 
+fn as_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Multiply-adds to score ONE stored value against the stage vector. For a
+/// multi-vector space this is query rows x dim x the space's largest document
+/// row count (the old estimate assumed 8 document rows; spaces allow 64, so a
+/// scan could do 8x the budgeted work).
 fn stage_dim(plan: &Plan<'_>) -> u64 {
     match &plan.stage.vector {
-        VectorValue::Dense(v) => v.len() as u64,
-        VectorValue::Sparse { indices, .. } => (indices.len() as u64).saturating_mul(2),
-        VectorValue::Multi(vs) => (vs.len() as u64)
-            .saturating_mul(vs.first().map_or(0, Vec::len) as u64)
-            .saturating_mul(8),
+        VectorValue::Dense(v) => as_u64(v.len()),
+        VectorValue::Sparse { indices, .. } => as_u64(indices.len()).saturating_mul(2),
+        VectorValue::Multi(vs) => {
+            let doc_rows = match &plan.spec.kind {
+                SpaceKind::Multi { max_vecs, .. } => u64::from(*max_vecs).max(1),
+                _ => 1,
+            };
+            as_u64(vs.len())
+                .saturating_mul(as_u64(vs.first().map_or(0, Vec::len)))
+                .saturating_mul(doc_rows)
+        }
     }
 }
 
@@ -428,8 +446,8 @@ fn scan<'a>(
         .coarse_dim
         .and_then(|c| usize::try_from(c).ok())
         .filter(|&c| u64::try_from(c).unwrap_or(0) < stage_dim(plan));
-    let first_dim = coarse.map_or(stage_dim(plan), |c| c as u64);
-    budget.spend((records as u64).saturating_mul(first_dim.max(1)))?;
+    let first_dim = coarse.map_or(stage_dim(plan), as_u64);
+    budget.spend(as_u64(records).saturating_mul(first_dim.max(1)))?;
     let n = keep_count(query, plan);
     let mut top = TopK::new(n);
     for &i in &plan.members {
@@ -452,7 +470,7 @@ fn scan<'a>(
     }
     let mut found = top.finish();
     if coarse.is_some() {
-        budget.spend((found.len() as u64).saturating_mul(stage_dim(plan)))?;
+        budget.spend(as_u64(found.len()).saturating_mul(stage_dim(plan)))?;
         found = rescore_full(plan, found, n);
     }
     Ok(found)
@@ -509,7 +527,7 @@ fn rescore<'a>(
     pool: &[Cand<'a>],
     budget: &mut Budget,
 ) -> Result<Vec<Cand<'a>>> {
-    budget.spend((pool.len() as u64).saturating_mul(stage_dim(plan).saturating_mul(64)))?;
+    budget.spend(as_u64(pool.len()).saturating_mul(stage_dim(plan)))?;
     let mut top = TopK::new(keep_count(query, plan));
     for cand in pool {
         if !plan.members.contains(&cand.view) {
@@ -532,6 +550,15 @@ fn rescore<'a>(
         }
     }
     Ok(top.finish())
+}
+
+/// Display conversion only (never hashed or ordered on).
+fn nano_to_f32(key: i64) -> f32 {
+    // SECURITY: `i64` to `f64` is exact up to 2^53 and merely rounds beyond;
+    // `f64` to `f32` saturates to infinity rather than wrapping.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let display = (key as f64 / NANO) as f32;
+    display
 }
 
 fn rrf_term(weight_milli: u16, k: u16, rank: usize) -> i64 {
@@ -559,7 +586,7 @@ fn fuse<'a>(
         for (rank0, cand) in list.iter().enumerate() {
             let term = match query.fusion {
                 Fusion::SingleStage => cand.key,
-                Fusion::Rrf { k } => rrf_term(plan.stage.weight_milli, k, rank0 + 1),
+                Fusion::Rrf { k } => rrf_term(plan.stage.weight_milli, k, rank0.saturating_add(1)),
             };
             let entry = table
                 .entry((cand.view, cand.stored.id))
@@ -571,7 +598,7 @@ fn fuse<'a>(
             entry.key = entry.key.saturating_add(term);
             entry
                 .stage_scores
-                .push((plan.stage.space.clone(), (cand.key as f64 / NANO) as f32));
+                .push((plan.stage.space.clone(), nano_to_f32(cand.key)));
         }
     }
     let mut fused: Vec<Fused<'a>> = table.into_values().collect();
@@ -600,7 +627,7 @@ fn fuse<'a>(
                 collection: view.path.clone(),
                 key: f.cand.stored.body.key.clone(),
                 id: f.cand.stored.id,
-                score: (f.key as f64 / NANO) as f32,
+                score: nano_to_f32(f.key),
                 rank_key: f.key,
                 payload: f.cand.stored.body.payload,
                 attrs,
@@ -608,4 +635,47 @@ fn fuse<'a>(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::space::SpaceSpec;
+
+    #[test]
+    fn multi_vector_work_estimate_uses_the_space_row_ceiling() {
+        let spec = SpaceSpec {
+            name: "tok".into(),
+            embedder: "e".into(),
+            kind: SpaceKind::Multi {
+                dim: 8,
+                max_vecs: 64,
+            },
+        };
+        let stage = Stage {
+            space: "tok".into(),
+            vector: VectorValue::Multi(vec![vec![0.0; 8]; 4]),
+            weight_milli: 1000,
+            coarse_dim: None,
+            oversample: 1,
+            embedder: None,
+        };
+        let plan = Plan {
+            stage: &stage,
+            spec,
+            members: Vec::new(),
+        };
+        // 4 query rows x 8 dims x up to 64 document rows. The former estimate
+        // assumed 8 document rows and so under-counted by a factor of 8.
+        assert_eq!(stage_dim(&plan), 4 * 8 * 64);
+    }
+
+    #[test]
+    fn to_nano_saturates_and_maps_non_finite_to_zero() {
+        assert_eq!(to_nano(f64::NAN), 0);
+        assert_eq!(to_nano(f64::INFINITY), 0);
+        assert_eq!(to_nano(1.0), 1_000_000_000);
+        assert_eq!(to_nano(1.0e300), 9_000_000_000_000_000_000);
+        assert_eq!(to_nano(-1.0e300), -9_000_000_000_000_000_000);
+    }
 }

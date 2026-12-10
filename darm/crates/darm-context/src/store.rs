@@ -243,6 +243,8 @@ pub struct ContextStore {
     audit_file: Option<File>,
     partials: BTreeMap<(NamespaceName, ContextId), Partial>,
     pub(crate) embedder: EmbedderSlot,
+    /// Denials that were NOT written to the audit log (log near its cap).
+    dropped_denials: u64,
 }
 
 fn expired(entry: &CatalogEntry, now_ms: u64) -> bool {
@@ -283,6 +285,7 @@ impl ContextStore {
             audit_file: None,
             partials: BTreeMap::new(),
             embedder: EmbedderSlot::default(),
+            dropped_denials: 0,
         };
         if let Some(d) = dir {
             store.replay(&d)?;
@@ -292,13 +295,22 @@ impl ContextStore {
 
     fn replay(&mut self, dir: &Path) -> Result<()> {
         let cat = dir.join("catalog.log");
+        let aud = dir.join("audit.log");
+        // SECURITY: take the exclusive advisory lock BEFORE reading (reading
+        // may truncate a torn tail) and keep it for the life of the store. Two
+        // writers on one directory would fork the audit chain and corrupt the
+        // catalog log.
+        let catalog_file = util::open_log_append(&cat)?;
+        catalog_file
+            .try_lock()
+            .map_err(|_| ContextError::Io("store directory is open elsewhere".into()))?;
+        let audit_file = util::open_log_append(&aud)?;
         for frame in util::read_frames(&cat, MAX_LOG_FRAME, MAX_LOG_FRAMES)? {
             let rec: LogRec = util::parse_json(&frame, MAX_LOG_FRAME)
                 .map_err(|_| ContextError::Corrupt("catalog record".into()))?;
             self.apply(rec)
                 .map_err(|_| ContextError::Corrupt("catalog replay".into()))?;
         }
-        let aud = dir.join("audit.log");
         let mut events = Vec::new();
         for frame in util::read_frames(&aud, MAX_LOG_FRAME, crate::audit::MAX_AUDIT_EVENTS)? {
             let ev: AuditEvent = util::parse_json(&frame, MAX_LOG_FRAME)
@@ -306,8 +318,8 @@ impl ContextStore {
             events.push(ev);
         }
         self.audit = AuditLog::from_events(events)?;
-        self.catalog_file = Some(util::open_log_append(&cat)?);
-        self.audit_file = Some(util::open_log_append(&aud)?);
+        self.catalog_file = Some(catalog_file);
+        self.audit_file = Some(audit_file);
         Ok(())
     }
 
@@ -320,14 +332,7 @@ impl ContextStore {
                 anchored,
             } => {
                 entry.validate()?;
-                self.insert_entry(
-                    &ns,
-                    EntryRec {
-                        entry,
-                        origin,
-                        anchored,
-                    },
-                )
+                self.insert_entry(&ns, EntryRec::new(entry, origin, anchored))
             }
             LogRec::Forget { ns, id } => {
                 self.drop_entry(&ns, &id);
@@ -429,6 +434,12 @@ impl ContextStore {
     }
 
     /// Policy check that logs a denial (best effort) before returning it.
+    ///
+    /// SECURITY: on success the audit log is guaranteed to have room for the
+    /// event the caller is about to append, so an operation never changes
+    /// state and then fails to record it (fail closed BEFORE side effects).
+    /// A denial is recorded unless the log is within its deny reserve; the
+    /// request is refused either way and the drop is counted.
     pub(crate) fn authorize(
         &mut self,
         who: &Principal,
@@ -439,10 +450,37 @@ impl ContextStore {
     ) -> Result<()> {
         if let Err(e) = self.policy.check(who, ns, op, bytes) {
             let label = format!("{}:{}", op.name(), ns.as_str());
-            let _ = self.audit_event(who, now_ms, AuditKind::Deny { op: label });
+            if self
+                .audit_event(who, now_ms, AuditKind::Deny { op: label })
+                .is_err()
+            {
+                self.dropped_denials = self.dropped_denials.saturating_add(1);
+            }
             return Err(e);
         }
+        if self.audit.is_full() {
+            return Err(ContextError::LimitExceeded("audit log full"));
+        }
         Ok(())
+    }
+
+    /// Denials refused and not logged because the audit log was near its cap.
+    pub fn dropped_denials(&self) -> u64 {
+        self.dropped_denials
+    }
+
+    /// Compare the audit log held by this store with the `audit_head` /
+    /// `audit_len` of a head the caller has ALREADY verified and anchored
+    /// (`verify_head`). Catches an edit of the last audit event and tail
+    /// truncation, which the chain alone cannot (see `audit` module docs).
+    /// Threat model: the on-disk log may have been modified while the node
+    /// was down; the head is trusted only because the caller verified it.
+    pub fn verify_audit_against_head(&self, head: &crate::head::NamespaceHead) -> Result<()> {
+        crate::audit::verify_log_against_anchor(
+            self.audit.events(),
+            &head.audit_head,
+            head.audit_len,
+        )
     }
 
     pub fn limits(&self) -> &ContextLimits {
@@ -649,14 +687,7 @@ impl ContextStore {
             origin,
             anchored,
         })?;
-        self.insert_entry(
-            ns,
-            EntryRec {
-                entry,
-                origin,
-                anchored,
-            },
-        )
+        self.insert_entry(ns, EntryRec::new(entry, origin, anchored))
     }
 
     /// Local only. Returns `Missing` instead of blocking. Every call verifies
@@ -720,11 +751,32 @@ impl ContextStore {
         id: &ContextId,
         index: u32,
     ) -> Result<(CatalogEntry, Vec<u8>, ChunkProof)> {
+        let mut v = self.read_chunks(ns, id, &[index])?;
+        v.pop().ok_or(ContextError::NotFound)
+    }
+
+    /// Several chunks of one blob with ONE read and ONE whole-blob re-hash.
+    /// `indexes` is de-duplicated (first occurrence wins) and capped at
+    /// [`MAX_CHUNKS`], so a peer cannot multiply disk and CPU work by
+    /// repeating or over-requesting indexes. Fails with `NotFound` if any
+    /// index is out of range. Policy is the caller's job.
+    pub fn read_chunks(
+        &self,
+        ns: &NamespaceName,
+        id: &ContextId,
+        indexes: &[u32],
+    ) -> Result<Vec<(CatalogEntry, Vec<u8>, ChunkProof)>> {
         let rec = self
             .nss
             .get(ns)
             .and_then(|s| s.entries.get(id))
             .ok_or(ContextError::NotFound)?;
+        let mut wanted: Vec<u32> = Vec::new();
+        for i in indexes.iter().take(MAX_CHUNKS) {
+            if !wanted.contains(i) {
+                wanted.push(*i);
+            }
+        }
         let bytes = self
             .blobs
             .read(id, rec.entry.len)?
@@ -733,15 +785,19 @@ impl ContextStore {
         if b.id != *id {
             return Err(ContextError::Verification("blob hash mismatch"));
         }
-        let (s, e) = blob::chunk_span(b.len, index).ok_or(ContextError::NotFound)?;
-        let part = bytes
-            .get(usize::try_from(s).unwrap_or(usize::MAX)..usize::try_from(e).unwrap_or(0))
-            .ok_or(ContextError::NotFound)?;
-        Ok((
-            rec.entry.clone(),
-            part.to_vec(),
-            blob::prove_chunk(&b, index)?,
-        ))
+        let mut out = Vec::with_capacity(wanted.len());
+        for index in wanted {
+            let (s, e) = blob::chunk_span(b.len, index).ok_or(ContextError::NotFound)?;
+            let part = bytes
+                .get(usize::try_from(s).unwrap_or(usize::MAX)..usize::try_from(e).unwrap_or(0))
+                .ok_or(ContextError::NotFound)?;
+            out.push((
+                rec.entry.clone(),
+                part.to_vec(),
+                blob::prove_chunk(&b, index)?,
+            ));
+        }
+        Ok(out)
     }
 
     /// `limit <= 200`. Policy-checked; cannot append to the audit log (`&self`).
@@ -922,6 +978,13 @@ impl ContextStore {
         if self.contains(ns, &id) {
             return Ok(true);
         }
+        // SECURITY: refuse oversize blobs on the FIRST chunk, before any
+        // memory is reserved. `commit_entry` repeats these checks at the end,
+        // but by then a peer could already have made us buffer the blob.
+        let p = self.policy.policy(ns);
+        if chunk.entry.len > p.max_blob_bytes || chunk.entry.len > self.limits.max_blob_bytes {
+            return Err(ContextError::LimitExceeded("blob bytes"));
+        }
         blob::verify_chunk(&id, chunk.entry.len, chunk.index, chunk.data, chunk.proof)?;
         let key = (ns.clone(), id);
         if !self.partials.contains_key(&key) {
@@ -951,7 +1014,13 @@ impl ContextStore {
         key: &(NamespaceName, ContextId),
         entry: &CatalogEntry,
     ) -> Result<()> {
-        let held: u64 = self.partials.values().map(|p| p.bytes).sum();
+        // SECURITY: reserve the DECLARED length of every partial, not the
+        // bytes received so far; otherwise 64 partials could each grow to
+        // their full declared size and exceed MAX_PARTIAL_BYTES many times over.
+        let held: u64 = self
+            .partials
+            .values()
+            .fold(0u64, |acc, p| acc.saturating_add(p.entry.len));
         if self.partials.len() >= MAX_PARTIALS || held.saturating_add(entry.len) > MAX_PARTIAL_BYTES
         {
             return Err(ContextError::LimitExceeded("partial blobs"));
@@ -990,6 +1059,11 @@ impl ContextStore {
         self.partials.remove(&(ns.clone(), *id));
     }
 
+    /// Number of blob entries in one namespace.
+    pub fn entry_count(&self, ns: &NamespaceName) -> usize {
+        self.nss.get(ns).map_or(0, |s| s.entries.len())
+    }
+
     /// 256 buckets by first byte of id; empty buckets omitted.
     pub fn bucket_digests(&self, ns: &NamespaceName) -> Vec<(u8, Hash32)> {
         let Some(state) = self.nss.get(ns) else {
@@ -1001,7 +1075,7 @@ impl ContextStore {
             buckets
                 .entry(b)
                 .or_default()
-                .extend_from_slice(rec.entry.digest().as_bytes());
+                .extend_from_slice(rec.digest.as_bytes());
         }
         buckets
             .into_iter()

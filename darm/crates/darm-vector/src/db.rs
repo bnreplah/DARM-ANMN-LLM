@@ -10,11 +10,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::path::PathBuf;
 
+/// Derived-index policy. Not committed. `flat_max` is also the largest
+/// collection a multi-vector scan may cover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndexPolicy {
+    /// Largest collection searched flat (at most the record ceiling).
     pub flat_max: usize,
+    /// Reserved for IVF (not implemented); `1..=1024`.
     pub ivf_nlist_max: u32,
+    /// Reserved for IVF (not implemented); at least 1.
     pub nprobe: u16,
 }
 
@@ -28,43 +33,63 @@ impl Default for IndexPolicy {
     }
 }
 
+/// What one collection level declares. Untrusted when it comes from a caller
+/// or from a replayed log: `create_collection` validates every field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct CollectionSpec {
     /// Only spaces added at this level.
     #[serde(default)]
     pub spaces: Vec<SpaceSpec>,
+    /// Attributes every record here inherits unless it sets its own.
     #[serde(default)]
     pub default_attrs: BTreeMap<String, String>,
+    /// Index policy.
     #[serde(default)]
     pub index: IndexPolicy,
 }
 
+/// Spaces and default attributes of a collection after inheritance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveSpec {
+    /// Collection this spec is for.
     pub path: CollectionPath,
+    /// Spaces by name, ancestors first.
     pub spaces: BTreeMap<String, SpaceSpec>,
+    /// Default attributes, nearest ancestor wins.
     pub default_attrs: BTreeMap<String, String>,
 }
 
+/// Result of an upsert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpsertOutcome {
+    /// Id of the stored record.
     pub id: RecordId,
+    /// Id it replaced; `None` for a new key or an identical re-upsert.
     pub replaced: Option<RecordId>,
 }
 
+/// Size counters (read only).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbStats {
+    /// Collections at all depths.
     pub collections: usize,
+    /// Records at all depths.
     pub records: u64,
+    /// Canonical bytes of all records.
     pub bytes: u64,
+    /// Always 0 in this version (no derived index).
     pub indexed_collections: usize,
 }
 
+/// Result of an import.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
+    /// New keys stored.
     pub added: u64,
+    /// Existing keys replaced with different content.
     pub replaced: u64,
+    /// Records identical to what was stored.
     pub skipped: u64,
 }
 
@@ -159,10 +184,12 @@ impl VectorDb {
         }
     }
 
+    /// The (clamped) limits in force.
     pub fn limits(&self) -> &VectorLimits {
         &self.limits
     }
 
+    /// Data directory, `None` for an in-memory database.
     pub fn dir(&self) -> Option<&PathBuf> {
         self.dir.as_ref()
     }
@@ -181,7 +208,8 @@ impl VectorDb {
         }
     }
 
-    /// Drops the subtree; returns records removed.
+    /// Drops the subtree; returns records removed. Destructive: the caller
+    /// must authorise it. Logged before it is applied.
     pub fn drop_collection(&mut self, path: &CollectionPath) -> Result<u64> {
         if !self.colls.contains_key(path) {
             return Err(VectorError::NotFound(path.as_str().to_string()));
@@ -201,7 +229,8 @@ impl VectorDb {
         self.colls.keys().cloned().collect()
     }
 
-    /// Effective spaces and default attrs of `path` (ancestors first).
+    /// Effective spaces and default attrs of `path` (ancestors first). Read
+    /// only; fails closed with `NotFound` if an ancestor is missing.
     pub fn effective_spec(&self, path: &CollectionPath) -> Result<EffectiveSpec> {
         let mut spaces = BTreeMap::new();
         let mut default_attrs = BTreeMap::new();
@@ -418,6 +447,8 @@ impl VectorDb {
     /// Insert or replace the record with `body.key`. The body is normalised
     /// (`-0.0`, sparse zeros), validated against the collection's effective
     /// spec and the limits, then persisted and applied.
+    ///
+    /// Untrusted: `body`. Bounded by record, collection and total byte limits.
     pub fn upsert(&mut self, path: &CollectionPath, body: RecordBody) -> Result<UpsertOutcome> {
         let (op, outcome) = self.prepare_upsert(path, body)?;
         if let Some(op) = op {
@@ -426,6 +457,8 @@ impl VectorDb {
         Ok(outcome)
     }
 
+    /// Remove `key`; returns its id, or `None` when absent. Logged before it
+    /// is applied.
     pub fn remove(&mut self, path: &CollectionPath, key: &str) -> Result<Option<RecordId>> {
         let coll = self
             .colls
@@ -442,6 +475,7 @@ impl VectorDb {
         Ok(Some(id))
     }
 
+    /// Clone of the stored record, if any. Read only.
     pub fn get(&self, path: &CollectionPath, key: &str) -> Result<Option<RecordBody>> {
         let coll = self
             .colls
@@ -451,6 +485,7 @@ impl VectorDb {
     }
 
     /// Ascending `RecordId`, `limit <= 256`; pass the last id as `after` to page.
+    /// Read only. Returns stored bodies, so the caller decides who may see them.
     pub fn export_records(
         &self,
         path: &CollectionPath,
@@ -477,6 +512,11 @@ impl VectorDb {
     /// Validates every record first (nothing is applied if one is invalid or
     /// the batch could not fit), then upserts in caller order, so the last
     /// occurrence of a key wins. At most 10 000 records per call.
+    ///
+    /// SECURITY: validation is all-or-nothing, but the apply phase is not
+    /// transactional against I/O failure: if a log append fails part-way, the
+    /// earlier records stay applied and the error is returned (the store then
+    /// remains consistent: each applied record is also logged).
     ///
     /// Threat model: records come from an untrusted peer or file.
     pub fn import_records(
@@ -511,13 +551,13 @@ impl VectorDb {
         for body in prepared {
             let (op, outcome) = self.prepare_upsert(path, body)?;
             match (op, outcome.replaced) {
-                (None, _) => report.skipped += 1,
+                (None, _) => report.skipped = report.skipped.saturating_add(1),
                 (Some(op), replaced) => {
                     self.commit(op)?;
                     if replaced.is_some() {
-                        report.replaced += 1;
+                        report.replaced = report.replaced.saturating_add(1);
                     } else {
-                        report.added += 1;
+                        report.added = report.added.saturating_add(1);
                     }
                 }
             }
@@ -525,6 +565,7 @@ impl VectorDb {
         Ok(report)
     }
 
+    /// Counters; O(collections).
     pub fn stats(&self) -> DbStats {
         DbStats {
             collections: self.colls.len(),

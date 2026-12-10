@@ -18,6 +18,21 @@ pub(crate) struct EntryRec {
     pub entry: CatalogEntry,
     pub origin: Origin,
     pub anchored: bool,
+    /// `entry.digest()`, computed once: sync and head building read it for
+    /// every entry on every request (hashing there would be an amplifier).
+    pub digest: Hash32,
+}
+
+impl EntryRec {
+    pub fn new(entry: CatalogEntry, origin: Origin, anchored: bool) -> Self {
+        let digest = entry.digest();
+        Self {
+            entry,
+            origin,
+            anchored,
+            digest,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -133,7 +148,7 @@ impl NsState {
 
     /// Entry digests sorted by blob id (the `blobs_root` leaves).
     pub fn entry_digests(&self) -> Vec<Hash32> {
-        self.entries.values().map(|r| r.entry.digest()).collect()
+        self.entries.values().map(|r| r.digest).collect()
     }
 
     pub fn time_range(&self, from: u64, to: u64) -> impl Iterator<Item = SegmentId> + '_ {

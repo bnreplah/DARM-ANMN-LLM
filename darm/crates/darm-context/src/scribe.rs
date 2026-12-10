@@ -35,7 +35,7 @@ fn fallback_summary(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let mut out = String::new();
     for c in line.trim().chars() {
-        if out.len() + c.len_utf8() > 200 {
+        if out.len().saturating_add(c.len_utf8()) > 200 {
             break;
         }
         if !c.is_control() {
@@ -63,6 +63,10 @@ impl ContextStore {
         author: NodeId,
         now_ms: u64,
     ) -> Result<(SegmentId, ContextRef)> {
+        // SECURITY: authorize first, so an unauthorized caller is denied (and
+        // the denial audited) instead of learning which validation rule failed.
+        let len = u64::try_from(draft.text.len()).unwrap_or(u64::MAX);
+        self.authorize(who, ns, crate::policy::Op::Write, len, now_ms)?;
         if draft.text.trim().is_empty() {
             return Err(ContextError::Invalid("empty segment text"));
         }

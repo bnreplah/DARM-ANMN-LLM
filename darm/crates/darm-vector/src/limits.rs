@@ -1,14 +1,25 @@
 //! Hard bounds. Every field has a ceiling that configuration cannot exceed.
 
+/// Configurable bounds. `VectorDb::open` clamps every field to
+/// [`VectorLimits::HARD`] (and to at least 1), so configuration can lower a
+/// bound but never lift it past the ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VectorLimits {
+    /// Largest dense or multi dimension.
     pub max_dim: u32,
+    /// Spaces per collection (inherited ones count).
     pub max_spaces: usize,
+    /// Records per collection.
     pub max_records_per_collection: usize,
+    /// Canonical bytes of all records in the database.
     pub max_total_bytes: u64,
+    /// Canonical bytes of one record.
     pub max_record_bytes: usize,
+    /// Largest `k` of a query.
     pub max_k: usize,
+    /// Largest stage oversample factor.
     pub max_oversample: u16,
+    /// Collections one subtree query may cover.
     pub max_subtree_collections: usize,
     /// Non-zero entries of one sparse vector (default 256, ceiling 512).
     pub max_sparse_nnz: usize,

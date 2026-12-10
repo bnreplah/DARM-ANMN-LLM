@@ -32,7 +32,7 @@ pub fn json_depth_ok(bytes: &[u8], max_depth: usize) -> bool {
         match b {
             b'"' => in_string = true,
             b'{' | b'[' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 if depth > max_depth {
                     return false;
                 }
@@ -100,10 +100,10 @@ pub fn b64_decode(text: &str, max_encoded: usize) -> Result<Vec<u8>> {
     if !raw.len().is_multiple_of(4) {
         return Err(ContextError::Invalid("base64 length"));
     }
-    let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+    let mut out = Vec::with_capacity((raw.len() / 4).saturating_mul(3));
     let groups = raw.chunks(4).count();
     for (gi, group) in raw.chunks(4).enumerate() {
-        let last = gi + 1 == groups;
+        let last = gi.saturating_add(1) == groups;
         let mut vals = [0u32; 4];
         let mut pad = 0usize;
         for (i, &c) in group.iter().enumerate() {
@@ -111,7 +111,7 @@ pub fn b64_decode(text: &str, max_encoded: usize) -> Result<Vec<u8>> {
                 if !last || i < 2 {
                     return Err(ContextError::Invalid("base64 padding"));
                 }
-                pad += 1;
+                pad = pad.saturating_add(1);
             } else if pad > 0 {
                 return Err(ContextError::Invalid("base64 padding"));
             } else if let (Some(v), Some(slot)) = (b64_val(c), vals.get_mut(i)) {
@@ -150,6 +150,7 @@ fn frame_check(payload: &[u8]) -> [u8; 8] {
 /// Open an append-only log (created 0600). Threat model: local path chosen by
 /// the operator; never derived from peer input.
 pub fn open_log_append(path: &Path) -> Result<File> {
+    refuse_symlink(path)?;
     let mut options = OpenOptions::new();
     options.create(true).append(true).read(true);
     #[cfg(unix)]
@@ -160,6 +161,23 @@ pub fn open_log_append(path: &Path) -> Result<File> {
     options.open(path).map_err(io_err)
 }
 
+/// Refuse to follow a symbolic link at `path` (a missing path is fine).
+///
+/// SECURITY: the store directory is operator-owned, but a link planted in it
+/// would redirect a 0600 log or a blob read/write elsewhere. This is a
+/// best-effort check (a link swapped in between check and open is not
+/// caught); the store directory must not be writable by untrusted users.
+pub fn refuse_symlink(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(ContextError::Io("symbolic link refused".into())),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(e)),
+    }
+}
+
+/// Convert an I/O error to the crate error WITHOUT the OS message or path
+/// (only the error kind), so file paths never reach logs or peers.
 pub fn io_err(e: std::io::Error) -> ContextError {
     ContextError::Io(e.kind().to_string())
 }
@@ -179,6 +197,7 @@ pub fn append_frame(file: &mut File, payload: &[u8]) -> Result<()> {
 /// truncated away; a complete frame with a bad checksum, an oversize length
 /// or too many frames is `Corrupt` (fail closed).
 pub fn read_frames(path: &Path, max_frame: usize, max_frames: usize) -> Result<Vec<Vec<u8>>> {
+    refuse_symlink(path)?;
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -237,7 +256,7 @@ fn read_full(file: &mut File, buf: &mut [u8]) -> Result<usize> {
         if n == 0 {
             break;
         }
-        done += n;
+        done = done.saturating_add(n);
     }
     Ok(done)
 }

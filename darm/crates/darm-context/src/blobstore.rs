@@ -39,11 +39,16 @@ fn blob_path(root: &Path, id: &ContextId) -> PathBuf {
     root.join("blobs").join(a).join(b).join(&hex)
 }
 
+/// A regular file that is not a symbolic link.
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
 impl BlobBackend {
     pub fn has(&self, id: &ContextId) -> bool {
         match self {
             Self::Mem(m) => m.contains_key(id),
-            Self::Disk(root) => blob_path(root, id).is_file(),
+            Self::Disk(root) => is_plain_file(&blob_path(root, id)),
         }
     }
 
@@ -82,7 +87,12 @@ impl BlobBackend {
         match self {
             Self::Mem(m) => Ok(m.get(id).cloned()),
             Self::Disk(root) => {
-                let f = match fs::File::open(blob_path(root, id)) {
+                let path = blob_path(root, id);
+                // SECURITY: a link in the blob tree is treated as absent.
+                if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Ok(None);
+                }
+                let f = match fs::File::open(&path) {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                     Err(e) => return Err(io_err(e)),

@@ -115,6 +115,21 @@ pub struct CtxSync {
     distrust: BTreeSet<(NamespaceName, NodeId)>,
 }
 
+/// Namespace entries covered by one extra token when a `Want` needs a proof.
+const WANT_PROOF_ENTRIES_PER_TOKEN: usize = 2048;
+
+/// First-occurrence order, duplicates removed, at most `MAX_CHUNKS`; must
+/// agree with `ContextStore::read_chunks`.
+fn dedup_indexes(chunks: &[u32]) -> Vec<u32> {
+    let mut v: Vec<u32> = Vec::new();
+    for i in chunks.iter().take(crate::blob::MAX_CHUNKS) {
+        if !v.contains(i) {
+            v.push(*i);
+        }
+    }
+    v
+}
+
 fn out(target: &str, message: CtxWire) -> CtxOut {
     CtxOut {
         target: target.to_string(),
@@ -211,8 +226,21 @@ impl CtxSync {
         if p.milli_tokens < 1000 {
             return false;
         }
-        p.milli_tokens -= 1000;
+        p.milli_tokens = p.milli_tokens.saturating_sub(1000);
         true
+    }
+
+    /// Charge `tokens` extra whole tokens for an expensive request (after the
+    /// base token was taken by `admit`). False when the peer cannot afford it.
+    fn charge(&mut self, peer: &str, tokens: u64) -> bool {
+        let cost = tokens.saturating_mul(1000);
+        match self.peers.get_mut(peer) {
+            Some(p) if p.milli_tokens >= cost => {
+                p.milli_tokens = p.milli_tokens.saturating_sub(cost);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn credit(&self, peer: &str) -> usize {
@@ -456,15 +484,31 @@ impl CtxSync {
             return deny(&peer.peer, deny_wire_code(DenyCode::Size));
         }
         let head = self.own_heads.get(ns).cloned();
+        // SECURITY: attaching a blob proof costs O(entries in the namespace)
+        // hashes. Charge the peer's token bucket in proportion, so a flood of
+        // `Want`s cannot turn a big namespace into a CPU amplifier.
+        if head.is_some() {
+            let extra = u64::try_from(store.entry_count(ns) / WANT_PROOF_ENTRIES_PER_TOKEN)
+                .unwrap_or(u64::MAX);
+            if !self.charge(&peer.peer, extra) {
+                return vec![out(
+                    &peer.peer,
+                    CtxWire::Busy {
+                        retry_after_ms: 1000,
+                    },
+                )];
+            }
+        }
         let blob_proof = head
             .as_ref()
             .and_then(|_| store.blob_proof(ns, id).ok())
             .map(BlobProofWire::from);
+        // One disk read and one whole-blob hash for the whole request.
+        let Ok(parts) = store.read_chunks(ns, id, chunks) else {
+            return deny(&peer.peer, CODE_NOT_FOUND);
+        };
         let mut msgs = Vec::new();
-        for &index in chunks {
-            let Ok((entry, data, proof)) = store.read_chunk(ns, id, index) else {
-                return deny(&peer.peer, CODE_NOT_FOUND);
-            };
+        for (&index, (entry, data, proof)) in dedup_indexes(chunks).iter().zip(parts) {
             msgs.push(out(
                 &peer.peer,
                 CtxWire::Chunk(Box::new(ChunkMsg {
@@ -559,7 +603,7 @@ impl CtxSync {
         if !asked {
             return Vec::new();
         }
-        self.bump_inflight(&peer.peer, -1);
+        self.release_inflight(&peer.peer, 1);
         if let Some(f) = self.fetches.get_mut(&id) {
             f.requested.remove(&c.index);
             f.last_ms = now_ms;
@@ -575,7 +619,16 @@ impl CtxSync {
             chunk_count: c.proof.chunk_count,
             proof: c.proof.proof.clone(),
         };
-        let origin = Origin::Peer(peer.node.unwrap_or(c.entry.author));
+        // SECURITY: `entry.author` is peer-supplied and unauthenticated unless
+        // the entry is covered by a verified head. Never let an unproven peer
+        // attribute data to someone else: use the claimed author only when
+        // anchored, otherwise the peer's proven node id, otherwise our own
+        // id (meaning "received from an unidentified peer").
+        let origin = Origin::Peer(match (anchored, peer.node) {
+            (true, _) => c.entry.author,
+            (false, Some(node)) => node,
+            (false, None) => self.local,
+        });
         let ing = IngestChunk {
             entry: &c.entry,
             index: c.index,
@@ -621,8 +674,7 @@ impl CtxSync {
     }
 
     fn bump_inflight_for(&mut self, outstanding: &BTreeSet<u32>, peer: &str) {
-        let n = isize::try_from(outstanding.len()).unwrap_or(0);
-        self.bump_inflight(peer, -n);
+        self.release_inflight(peer, outstanding.len());
     }
 
     /// Request further missing chunks within the peer's credit window.
@@ -677,13 +729,16 @@ impl CtxSync {
             .into_iter()
             .filter(|ns| store.policy().policy(ns).is_mesh())
             .collect();
+        // Digests cost O(entries); compute each namespace's once, not per peer.
+        let digests: Vec<Vec<(u8, darm_core::Hash32)>> =
+            mesh.iter().map(|ns| store.bucket_digests(ns)).collect();
         for peer in peers.iter().take(32) {
-            for ns in &mesh {
+            for (ns, buckets) in mesh.iter().zip(&digests) {
                 msgs.push(out(
                     &peer.peer,
                     CtxWire::Digest {
                         ns: ns.clone(),
-                        buckets: store.bucket_digests(ns),
+                        buckets: buckets.clone(),
                     },
                 ));
                 if let Some(h) = self.own_heads.get(ns) {
@@ -721,36 +776,50 @@ impl CtxSync {
             let Some(f) = self.fetches.get_mut(&id) else {
                 continue;
             };
+            // SECURITY/liveness: the chunks still outstanding at the old peer
+            // will never be answered; give that peer its credit back, or an
+            // honest-but-slow peer would lose its whole window for good.
+            let (old_peer, released) = (f.peer.clone(), f.requested.len());
             if f.attempts >= MAX_ATTEMPTS || peers.is_empty() {
-                let (ns, peer) = (f.ns.clone(), f.peer.clone());
+                let ns = f.ns.clone();
                 f.state = FetchState::Failed("timeout".to_string());
+                f.requested.clear();
                 store.abort_partial(&ns, &id);
-                self.note_outcome(&peer, false, 0.0);
+                self.release_inflight(&old_peer, released);
+                self.note_outcome(&old_peer, false, 0.0);
                 continue;
             }
-            f.attempts += 1;
+            f.attempts = f.attempts.saturating_add(1);
             f.last_ms = now_ms;
             f.state = FetchState::Pending {
                 attempts: f.attempts,
             };
             let pick = peers
-                .get(usize::from(f.attempts) % peers.len())
+                .get(usize::from(f.attempts) % peers.len().max(1))
                 .map(|p| p.peer.clone());
             let Some(target) = pick else { continue };
             let missing = store.missing_chunks(&f.ns, &id);
             let want: Vec<u32> = missing.into_iter().take(MAX_WANT_CHUNKS).collect();
             f.peer.clone_from(&target);
             f.requested = want.iter().copied().collect();
+            let ns = f.ns.clone();
+            self.release_inflight(&old_peer, released);
+            self.bump_inflight(&target, isize::try_from(want.len()).unwrap_or(0));
             msgs.push(out(
                 &target,
                 CtxWire::Want {
-                    ns: f.ns.clone(),
+                    ns,
                     id,
                     chunks: want,
                 },
             ));
         }
         msgs
+    }
+
+    fn release_inflight(&mut self, peer: &str, n: usize) {
+        let n = isize::try_from(n).unwrap_or(isize::MAX);
+        self.bump_inflight(peer, n.saturating_neg());
     }
 
     /// Start a bounded fetch for a `Missing` reference from the first peer

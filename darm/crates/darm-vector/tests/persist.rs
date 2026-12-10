@@ -256,3 +256,34 @@ fn empty_and_short_files_open_cleanly() {
     fs::write(log_path(d2.path()), b"XXXX").unwrap();
     assert!(VectorDb::open(Some(d2.path().to_path_buf()), VectorLimits::default()).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn foreign_directories_keep_their_mode_and_symlinked_logs_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+    // A populated directory that is not a store is not chmod-ed (opening a
+    // shared data directory must not change its permissions).
+    let d = dir();
+    let shared = d.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("other.txt"), b"not ours").unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    drop(open(&shared));
+    assert_eq!(mode(&shared), 0o755);
+    assert_eq!(mode(&shared.join("vector.log")), 0o600);
+
+    // A planted symlink for the log or the lock is refused, never followed.
+    for name in ["vector.log", "vector.lock"] {
+        let d = dir();
+        let target = d.path().join("elsewhere");
+        fs::write(&target, b"victim").unwrap();
+        let store = d.path().join("store");
+        fs::create_dir(&store).unwrap();
+        std::os::unix::fs::symlink(&target, store.join(name)).unwrap();
+        let r = VectorDb::open(Some(store.clone()), VectorLimits::default());
+        assert!(matches!(r, Err(VectorError::Io(_))), "{name}");
+        assert_eq!(fs::read(&target).unwrap(), b"victim");
+    }
+}

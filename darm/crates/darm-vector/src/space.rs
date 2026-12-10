@@ -5,11 +5,15 @@ use crate::limits::{MAX_LEVELS, VectorLimits};
 use darm_core::canonical::Canonical;
 use serde::{Deserialize, Serialize};
 
+/// Dense similarity metric (all scored in f64 with a fixed order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    /// Cosine similarity (zero vectors score 0).
     Cosine,
+    /// Dot product.
     Dot,
+    /// Negative squared L2 distance.
     L2,
 }
 
@@ -17,34 +21,50 @@ pub enum Metric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quant {
+    /// 32-bit float storage.
     F32,
+    /// Accepted but not implemented as a separate store.
     I8,
 }
 
+/// Shape of a space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SpaceKind {
+    /// Fixed-dimension dense vectors with optional Matryoshka prefix levels.
     Dense {
+        /// Dimension, `1..=max_dim`.
         dim: u32,
+        /// Similarity metric.
         metric: Metric,
+        /// Ascending prefix sizes ending at `dim` (at most 8), or empty.
         levels: Vec<u32>,
+        /// Storage class.
         quant: Quant,
     },
+    /// Sparse vectors over a vocabulary.
     Sparse {
+        /// Indices must be below this.
         vocab: u32,
     },
+    /// A set of equal-length token vectors.
     Multi {
+        /// Dimension of each token vector.
         dim: u32,
+        /// Most token vectors per value.
         max_vecs: u16,
     },
 }
 
+/// A named embedding space. Untrusted when received; call
+/// [`SpaceSpec::validate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceSpec {
     /// `[a-z0-9_-]{1,32}`
     pub name: String,
     /// Embedder id, at most 64 bytes, part of the spec hash.
     pub embedder: String,
+    /// Shape.
     pub kind: SpaceKind,
 }
 
@@ -177,11 +197,20 @@ fn check_levels(dim: u32, levels: &[u32]) -> Result<()> {
     Ok(())
 }
 
+/// A vector value. Untrusted until [`VectorValue::validate_against`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VectorValue {
+    /// Dense vector.
     Dense(Vec<f32>),
-    Sparse { indices: Vec<u32>, values: Vec<f32> },
+    /// Sparse vector with strictly ascending indices.
+    Sparse {
+        /// Non-zero positions, strictly ascending, below the vocabulary.
+        indices: Vec<u32>,
+        /// Values, same length as `indices`.
+        values: Vec<f32>,
+    },
+    /// Token vectors, all of equal length.
     Multi(Vec<Vec<f32>>),
 }
 

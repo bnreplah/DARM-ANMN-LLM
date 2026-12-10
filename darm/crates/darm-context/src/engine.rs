@@ -93,7 +93,7 @@ fn fraction(hits: usize, total: usize) -> i64 {
 
 fn time_component(row: &SegmentRow, p: &QueryProfile) -> i64 {
     let Some(t) = p.time else { return 0 };
-    let span = u128::from(t.to_ms - t.from_ms);
+    let span = u128::from(t.to_ms.saturating_sub(t.from_ms));
     if span == 0 {
         return 1000;
     }
@@ -242,9 +242,9 @@ fn expand_graph(
                 if !passes(row, p) {
                     continue;
                 }
-                let eff = path_w * w / 1000;
+                let eff = path_w.saturating_mul(w) / 1000;
                 let acc = scores.entry(to).or_default();
-                acc.parts[4] = (acc.parts[4] + weighted(gw, eff)).min(cap);
+                acc.parts[4] = acc.parts[4].saturating_add(weighted(gw, eff)).min(cap);
                 let t = touched.entry(to).or_insert(0);
                 *t = (*t).max(eff);
             }
@@ -288,7 +288,20 @@ impl ContextStore {
             .nss
             .get_mut(&profile.ns)
             .map_or_else(|| NsState::default().catalog_root(), NsState::refresh_root);
-        let result = self.run_query(profile, pathways, catalog_root)?;
+        let result = match self.run_query(profile, pathways, catalog_root) {
+            Ok(r) => r,
+            Err(e) => {
+                // SECURITY: a failed query still cost scan work (and may have
+                // reached the vector overlay), so it is recorded too.
+                let op = if profile.vector.is_some() {
+                    "query:failed:vector"
+                } else {
+                    "query:failed"
+                };
+                let _ = self.audit_event(who, now_ms, AuditKind::Deny { op: op.to_string() });
+                return Err(e);
+            }
+        };
         self.audit_event(
             who,
             now_ms,
@@ -385,9 +398,15 @@ impl ContextStore {
                 continue;
             }
             let milli = (hit.score.clamp(-1.0, 1.0) * 1000.0).round();
-            // `as` from f32 saturates and the value is clamped to [-1000, 1000].
+            // SECURITY: `as` from f32 saturates (and NaN was excluded above);
+            // the value is already clamped to [-1000, 1000].
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "f32 -> i64 `as` saturates; value is clamped to [-1000, 1000]"
+            )]
             let milli = milli as i64;
-            scores.entry(id).or_default().parts[5] += weighted(v.weight_milli, milli);
+            let slot = &mut scores.entry(id).or_default().parts[5];
+            *slot = slot.saturating_add(weighted(v.weight_milli, milli));
         }
         Ok(())
     }

@@ -1,10 +1,23 @@
 //! Append-only journal of orchestration events.
 //!
-//! Frames are `len(u32 BE) | checksum(16 bytes of keyed BLAKE3) | JSON`.
-//! The file starts with a fixed magic line. A torn tail (a crash mid-write)
-//! is dropped at open; a bad checksum anywhere before the tail is corruption
-//! and fails closed. File mode is 0600, symlinks are refused, and the file is
-//! capped (default 64 MiB; there is no compaction in v1).
+//! Frames are `len(u32 BE) | chain(16 bytes) | JSON`, where
+//! `chain = BLAKE3-derive("orch-journal-frame", previous chain || JSON)[..16]`
+//! and the first frame chains from 16 zero bytes. The file starts with a fixed
+//! magic line. A torn tail (a crash mid-write) is dropped at open and its size
+//! is reported by [`FileJournal::recovered_tail_bytes`]; a bad chain value
+//! anywhere before the tail is corruption and fails closed, so deleting,
+//! reordering or duplicating a frame in the middle is detected. File mode is
+//! 0600, symlinks are refused, the file is locked against a second opener,
+//! and it is capped (default 64 MiB; there is no compaction in v1).
+//!
+//! SECURITY: the chain is an integrity check against crashes and accidents,
+//! NOT authentication. It uses no secret key, so anyone who can write the file
+//! can forge a consistent journal, and truncating the file at a frame boundary
+//! (dropping the newest events, for example a cancellation) is not detectable
+//! without an external anchor. Protect the data directory (mode 0700, same
+//! user) as you would the signing key; replay re-applies the CURRENT operator
+//! grants and limits to every submitted plan, so a forged journal can never
+//! hold more authority than the operator grants today.
 
 use crate::budget::Cost;
 use crate::engine::FailKind;
@@ -87,6 +100,8 @@ pub trait Journal: Send {
 
 const MAGIC: &[u8] = b"darm-orch-journal/1\n";
 const CHECKSUM_LEN: usize = 16;
+/// Chain value in front of the first frame.
+const CHAIN_START: [u8; CHECKSUM_LEN] = [0u8; CHECKSUM_LEN];
 const HEADER_LEN: usize = 4 + CHECKSUM_LEN;
 /// Largest single frame payload (a plan of 64 tasks with 16 KiB args fits).
 pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -98,14 +113,20 @@ fn io_err(error: &std::io::Error) -> OrchError {
     OrchError::Journal(format!("io: {:?}", error.kind()))
 }
 
-fn checksum(payload: &[u8]) -> [u8; CHECKSUM_LEN] {
-    let digest = Hash32::digest("orch-journal-frame", payload);
+/// Chain value of a frame: binds the payload to everything before it.
+fn checksum(previous: &[u8; CHECKSUM_LEN], payload: &[u8]) -> [u8; CHECKSUM_LEN] {
+    let mut input = Vec::with_capacity(CHECKSUM_LEN.saturating_add(payload.len()));
+    input.extend_from_slice(previous);
+    input.extend_from_slice(payload);
+    let digest = Hash32::digest("orch-journal-frame", &input);
     let mut out = [0u8; CHECKSUM_LEN];
-    out.copy_from_slice(&digest.as_bytes()[..CHECKSUM_LEN]);
+    for (slot, byte) in out.iter_mut().zip(digest.as_bytes()) {
+        *slot = *byte;
+    }
     out
 }
 
-fn encode_frame(event: &JournalEvent) -> Result<Vec<u8>> {
+fn encode_frame(previous: &[u8; CHECKSUM_LEN], event: &JournalEvent) -> Result<Vec<u8>> {
     let payload = serde_json::to_vec(event).map_err(|_| OrchError::Journal("encode".into()))?;
     if payload.len() > MAX_FRAME_BYTES {
         return Err(OrchError::LimitExceeded("journal frame"));
@@ -114,7 +135,7 @@ fn encode_frame(event: &JournalEvent) -> Result<Vec<u8>> {
         u32::try_from(payload.len()).map_err(|_| OrchError::LimitExceeded("journal frame"))?;
     let mut frame = Vec::with_capacity(HEADER_LEN + payload.len());
     frame.extend_from_slice(&len.to_be_bytes());
-    frame.extend_from_slice(&checksum(&payload));
+    frame.extend_from_slice(&checksum(previous, &payload));
     frame.extend_from_slice(&payload);
     Ok(frame)
 }
@@ -124,6 +145,8 @@ struct Scan {
     events: Vec<JournalEvent>,
     /// Length of the valid prefix (magic plus whole good frames).
     valid_len: usize,
+    /// Chain value of the last good frame.
+    chain: [u8; CHECKSUM_LEN],
 }
 
 fn scan(data: &[u8]) -> Result<Scan> {
@@ -131,6 +154,7 @@ fn scan(data: &[u8]) -> Result<Scan> {
         return Ok(Scan {
             events: Vec::new(),
             valid_len: 0,
+            chain: CHAIN_START,
         });
     }
     if data.len() < MAGIC.len() {
@@ -139,6 +163,7 @@ fn scan(data: &[u8]) -> Result<Scan> {
             Ok(Scan {
                 events: Vec::new(),
                 valid_len: 0,
+                chain: CHAIN_START,
             })
         } else {
             Err(OrchError::Journal("bad magic".into()))
@@ -149,25 +174,28 @@ fn scan(data: &[u8]) -> Result<Scan> {
     }
     let mut events = Vec::new();
     let mut pos = MAGIC.len();
+    let mut chain = CHAIN_START;
     loop {
-        let rest = &data[pos..];
+        let rest = data.get(pos..).unwrap_or_default();
         if rest.is_empty() {
             break;
         }
-        let Some(len_bytes) = rest.get(..4) else {
+        let Some(&[b0, b1, b2, b3]) = rest.get(..4).and_then(|s| <&[u8; 4]>::try_from(s).ok())
+        else {
             break;
         };
-        let len =
-            u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        let len = u32::from_be_bytes([b0, b1, b2, b3]) as usize;
         if len > MAX_FRAME_BYTES {
             return Err(OrchError::Journal("oversized frame".into()));
         }
-        let Some(frame) = rest.get(..HEADER_LEN + len) else {
+        let frame_len = HEADER_LEN.saturating_add(len);
+        let Some(frame) = rest.get(..frame_len) else {
             break; // torn tail
         };
         let (header, payload) = frame.split_at(HEADER_LEN);
-        let at_end = pos + HEADER_LEN + len == data.len();
-        if header[4..] != checksum(payload) {
+        let at_end = pos.saturating_add(frame_len) == data.len();
+        let expected = checksum(&chain, payload);
+        if header.get(4..) != Some(&expected[..]) {
             if at_end {
                 break; // torn last write
             }
@@ -176,26 +204,32 @@ fn scan(data: &[u8]) -> Result<Scan> {
         let event: JournalEvent = parse_bounded(payload, MAX_FRAME_BYTES)
             .map_err(|_| OrchError::Journal("undecodable frame".into()))?;
         events.push(event);
-        pos += HEADER_LEN + len;
+        chain = expected;
+        pos = pos.saturating_add(frame_len);
     }
     Ok(Scan {
         events,
         valid_len: pos,
+        chain,
     })
 }
 
-/// Checksummed frames, file mode 0600, size-capped.
+/// Hash-chained frames, file mode 0600, size-capped, single opener.
 ///
 /// Threat model: the file is local and semi-trusted (same user), but a
 /// crash, a full disk or a stray edit must not corrupt orchestration state:
-/// every frame is checksummed, parsing is bounded, and nothing in an error
-/// message contains a path.
+/// every frame is chained to its predecessor, parsing is bounded, the file
+/// must be a regular file (not a symlink) and nothing in an error message
+/// contains a path. It is not protected against a writer who can recompute
+/// the chain (see the module docs).
 #[derive(Debug)]
 pub struct FileJournal {
     path: PathBuf,
     max_bytes: u64,
     file: Option<std::fs::File>,
     len: u64,
+    chain: [u8; CHECKSUM_LEN],
+    recovered_tail: u64,
 }
 
 impl FileJournal {
@@ -210,6 +244,8 @@ impl FileJournal {
             max_bytes,
             file: None,
             len: 0,
+            chain: CHAIN_START,
+            recovered_tail: 0,
         };
         journal.reopen()?;
         Ok(journal)
@@ -217,6 +253,13 @@ impl FileJournal {
 
     pub fn path(&self) -> &PathBuf {
         &self.path
+    }
+
+    /// Bytes of a torn or corrupt final frame that were dropped when the
+    /// journal was opened (0 when the file ended cleanly). Callers should
+    /// log a non-zero value: it is the only trace of a lost last event.
+    pub fn recovered_tail_bytes(&self) -> u64 {
+        self.recovered_tail
     }
 
     fn reopen(&mut self) -> Result<()> {
@@ -233,6 +276,23 @@ impl FileJournal {
             options.mode(0o600);
         }
         let mut file = options.open(&self.path).map_err(|e| io_err(&e))?;
+        // SECURITY: the symlink check above races with `open`, so confirm
+        // that the path still names the very file we hold (same device and
+        // inode) before trusting or modifying it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held = file.metadata().map_err(|e| io_err(&e))?;
+            let named = std::fs::symlink_metadata(&self.path).map_err(|e| io_err(&e))?;
+            if !named.file_type().is_file() || held.dev() != named.dev() || held.ino() != named.ino()
+            {
+                return Err(OrchError::Journal("not a regular file".into()));
+            }
+        }
+        // A second process appending to the same journal would interleave
+        // frames and break the chain: allow one opener.
+        file.try_lock()
+            .map_err(|_| OrchError::Journal("journal is in use".into()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -250,6 +310,11 @@ impl FileJournal {
             .map_err(|e| io_err(&e))?;
         let scanned = scan(&data)?;
         let mut valid = scanned.valid_len as u64;
+        self.recovered_tail = if valid == 0 {
+            0
+        } else {
+            size.saturating_sub(valid)
+        };
         if valid == 0 {
             file.set_len(0).map_err(|e| io_err(&e))?;
             std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(|e| io_err(&e))?;
@@ -258,6 +323,7 @@ impl FileJournal {
         } else if valid < size {
             file.set_len(valid).map_err(|e| io_err(&e))?;
         }
+        self.chain = scanned.chain;
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(valid)).map_err(|e| io_err(&e))?;
         self.len = valid;
         self.file = Some(file);
@@ -267,7 +333,7 @@ impl FileJournal {
 
 impl Journal for FileJournal {
     fn append(&mut self, event: &JournalEvent) -> Result<()> {
-        let frame = encode_frame(event)?;
+        let frame = encode_frame(&self.chain, event)?;
         let new_len = self
             .len
             .checked_add(frame.len() as u64)
@@ -282,6 +348,13 @@ impl Journal for FileJournal {
         file.write_all(&frame).map_err(|e| io_err(&e))?;
         file.sync_data().map_err(|e| io_err(&e))?;
         self.len = new_len;
+        // The chain value is the 16 bytes after the 4-byte length.
+        if let Some(value) = frame
+            .get(4..HEADER_LEN)
+            .and_then(|s| <[u8; CHECKSUM_LEN]>::try_from(s).ok())
+        {
+            self.chain = value;
+        }
         Ok(())
     }
 

@@ -72,12 +72,20 @@ impl Log {
         if self.broken {
             return Err(VectorError::Io("log is in a failed state; reopen".into()));
         }
-        let new_len = self.len.saturating_add(frame.len() as u64);
+        let new_len = self
+            .len
+            .saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
         if new_len > self.max_len {
             return Err(VectorError::LimitExceeded("log size (run compact)"));
         }
         if let Err(error) = self.file.write_all(frame) {
-            if self.file.set_len(self.len).is_err() {
+            // SECURITY: cut the partial frame off AND move the write cursor
+            // back. Truncating alone leaves the cursor past the end, so the
+            // next append would leave a zero-filled hole in the middle of
+            // the log, which replay rejects as corruption.
+            let restored = self.file.set_len(self.len).is_ok()
+                && self.file.seek(SeekFrom::Start(self.len)).is_ok();
+            if !restored {
                 self.broken = true;
             }
             return Err(io(&error));
@@ -93,7 +101,7 @@ fn frame(kind: u8, body: &[u8]) -> Result<Vec<u8>> {
         return Err(VectorError::LimitExceeded("log frame"));
     }
     let len = u32::try_from(inner).map_err(|_| VectorError::LimitExceeded("log frame"))?;
-    let mut out = Vec::with_capacity(inner + 40);
+    let mut out = Vec::with_capacity(inner.saturating_add(40));
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(&len_check(&len.to_be_bytes()));
     out.push(kind);
@@ -215,11 +223,34 @@ fn create_dir_private(dir: &Path) -> Result<()> {
     if !meta.is_dir() {
         return Err(VectorError::Io("not a directory".into()));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
+    // SECURITY: only tighten a directory that is (or is about to be) ours:
+    // empty, or already holding a store. A foreign populated directory (for
+    // example a shared data dir) keeps its mode; our files are 0600 anyway.
+    if meta.permissions().mode() & 0o077 != 0 && is_empty_or_store(dir) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| io(&e))?;
     }
     Ok(())
+}
+
+/// True when `dir` is empty or contains this crate's log or lock file.
+#[cfg(unix)]
+fn is_empty_or_store(dir: &Path) -> bool {
+    if dir.join(LOG_NAME).exists() || dir.join(LOCK_NAME).exists() {
+        return true;
+    }
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Refuse to open `path` through a symbolic link (a planted link in the data
+/// directory could redirect the log or lock to another file).
+fn reject_symlink(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(VectorError::Io("refusing to follow a symbolic link".into()))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(not(unix))]
@@ -261,7 +292,7 @@ fn rest_is_zero(reader: &mut impl Read, mut remaining: u64) -> Result<bool> {
         if buf.iter().any(|b| *b != 0) {
             return Ok(false);
         }
-        remaining -= want as u64;
+        remaining = remaining.saturating_sub(u64::try_from(want).unwrap_or(4096));
     }
     Ok(true)
 }
@@ -378,6 +409,7 @@ fn replay(db: &mut VectorDb, file: &mut File) -> Result<u64> {
 }
 
 fn acquire_lock(dir: &Path) -> Result<File> {
+    reject_symlink(&dir.join(LOCK_NAME))?;
     let lock = private_options()
         .create(true)
         .truncate(false)
@@ -401,6 +433,11 @@ impl VectorDb {
     ///
     /// Threat model: the directory content is semi-trusted (checksummed, not
     /// authenticated) and is fully re-validated; the path is operator input.
+    ///
+    /// SECURITY: an empty directory or an existing store is tightened to mode
+    /// 0700; any other populated directory keeps its mode. `vector.log` and
+    /// `vector.lock` are created 0600 and are refused if they are symbolic
+    /// links. Do not point this at a directory shared with other programs.
     pub fn open(dir: Option<PathBuf>, limits: VectorLimits) -> Result<VectorDb> {
         let limits = limits.clamped();
         let mut db = VectorDb::empty(limits);
@@ -410,6 +447,7 @@ impl VectorDb {
         create_dir_private(&dir)?;
         let lock = acquire_lock(&dir)?;
         let log_path = dir.join(LOG_NAME);
+        reject_symlink(&log_path)?;
         let mut file = private_options()
             .create(true)
             .read(true)
@@ -465,11 +503,22 @@ impl VectorDb {
         drop(tmp);
         std::fs::rename(&tmp_path, dir.join(LOG_NAME)).map_err(|e| io(&e))?;
         sync_dir(&dir);
-        let file = OpenOptions::new()
+        let reopened = OpenOptions::new()
             .append(true)
             .read(true)
-            .open(dir.join(LOG_NAME))
-            .map_err(|e| io(&e))?;
+            .open(dir.join(LOG_NAME));
+        let file = match reopened {
+            Ok(file) => file,
+            Err(error) => {
+                // SECURITY: the old handle now points at the replaced (unlinked)
+                // log; appending to it would silently lose data. Fail closed
+                // until the database is reopened.
+                if let Some(log) = self.log.as_mut() {
+                    log.broken = true;
+                }
+                return Err(io(&error));
+            }
+        };
         if let Some(log) = self.log.as_mut() {
             log.file = file;
             log.len = written;

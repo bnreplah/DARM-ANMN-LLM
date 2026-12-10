@@ -10,18 +10,31 @@ use darm_core::merkle::{self, Proof, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Commitment to one collection and its whole subtree.
+///
+/// SECURITY: a `Commitment` obtained from outside is only as trustworthy as
+/// the channel that delivered it; anchor `tree_root` through a signed path and
+/// pass the authenticated commitment to [`verify_record_in`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commitment {
+    /// Collection the commitment is for.
     pub path: CollectionPath,
+    /// Hash of the effective spec (see [`spec_hash_of`]).
     pub spec_hash: Hash32,
+    /// Records directly in this collection (not its children).
     pub record_count: u64,
+    /// Merkle root over the record ids, ascending.
     pub records_root: Hash32,
+    /// Root over path, spec, count, records root and child roots.
     pub tree_root: Hash32,
 }
 
+/// Inclusion proof for one record id. Untrusted when it comes from a peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordProof {
+    /// The record id being proved.
     pub id: RecordId,
+    /// Merkle path with index and claimed leaf count (both unauthenticated).
     pub proof: Proof,
 }
 
@@ -30,6 +43,10 @@ pub const MAX_PROOF_PATH: usize = 64;
 
 /// Verify that `proof` proves `id` is in `records_root` AT `proof.index` of
 /// exactly `proof.leaf_count` leaves.
+///
+/// SECURITY: `proof.leaf_count` is attacker-supplied here, so this only shows
+/// the proof is self-consistent with `records_root`. Where the true leaf count
+/// is known from an authenticated source, use [`verify_record_in`] instead.
 pub fn verify_record_proof(records_root: &Hash32, proof: &RecordProof) -> bool {
     verify_indexed(
         records_root,
@@ -84,7 +101,7 @@ pub fn verify_indexed(root: &Hash32, leaf: &Hash32, proof: &Proof, expected_coun
                 Side::Right => merkle_node_hash(&current, hash),
             };
         }
-        width = (width >> 1) + (width & 1);
+        width = (width >> 1).saturating_add(width & 1);
         position >>= 1;
     }
     steps.next().is_none() && current == *root
@@ -162,6 +179,9 @@ impl VectorDb {
     /// Commitment of `path`, including the Merkle `tree_root` of its whole
     /// subtree. Depends on stored data only: not on indexes, restarts or
     /// compaction.
+    ///
+    /// Read only. Cost is O(records in the subtree) hashing on every call (no
+    /// cache), so do not expose it to unauthenticated high-rate callers.
     pub fn commitment(&self, path: &CollectionPath) -> Result<Commitment> {
         if !self.colls.contains_key(path) {
             return Err(VectorError::NotFound(path.as_str().to_string()));
@@ -197,6 +217,7 @@ impl VectorDb {
     }
 
     /// Inclusion proof for `key` against the collection's `records_root`.
+    /// Read only; O(records in the collection). The result is not secret.
     pub fn prove(&self, path: &CollectionPath, key: &str) -> Result<RecordProof> {
         let coll = self
             .colls
