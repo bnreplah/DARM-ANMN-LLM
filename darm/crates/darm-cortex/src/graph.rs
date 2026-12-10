@@ -161,18 +161,34 @@ fn poisoned() -> CortexError {
     CortexError::Corrupt("lock poisoned".to_string())
 }
 
+/// Atomically add `n` to `counter` unless the total would exceed `cap` (or overflow).
+///
+/// SECURITY: an explicit compare-and-swap loop instead of `fetch_update`, which newer
+/// compilers deprecate in favour of `try_update` (a rename that older compilers lack).
+/// The result is all-or-nothing: the counter is never left above `cap`.
 fn reserve(counter: &AtomicUsize, n: usize, cap: usize) -> bool {
-    counter
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
-            v.checked_add(n).filter(|t| *t <= cap)
-        })
-        .is_ok()
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(n).filter(|t| *t <= cap) else {
+            return false;
+        };
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
+/// Atomically subtract `n` from `counter`, saturating at zero.
 fn release(counter: &AtomicUsize, n: usize) {
-    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
-        Some(v.saturating_sub(n))
-    });
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let next = current.saturating_sub(n);
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 struct AllLocks<'a> {
