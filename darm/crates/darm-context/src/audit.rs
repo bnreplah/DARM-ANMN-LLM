@@ -218,10 +218,20 @@ mod tests {
         for i in 0..events.len() {
             let mut t = events.clone();
             t[i].at_ms += 1;
-            assert!(verify_chain(&t).is_err(), "edit {i}");
+            let last = i + 1 == events.len();
+            // The last event has no successor to expose an edit; the head differs.
+            if last {
+                assert_ne!(verify_chain(&t).unwrap(), head);
+            } else {
+                assert!(verify_chain(&t).is_err(), "edit {i}");
+            }
             let mut t = events.clone();
             t[i].principal = "api".into();
-            assert!(verify_chain(&t).is_err());
+            if last {
+                assert_ne!(verify_chain(&t).unwrap(), head);
+            } else {
+                assert!(verify_chain(&t).is_err());
+            }
         }
         let mut t = events.clone();
         t.remove(2);

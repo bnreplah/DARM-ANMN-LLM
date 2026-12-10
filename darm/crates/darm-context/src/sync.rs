@@ -669,8 +669,11 @@ impl CtxSync {
         now_ms: u64,
     ) -> Vec<CtxOut> {
         let mut msgs = Vec::new();
-        let mesh: Vec<NamespaceName> = store
-            .namespaces()
+        let mut names = store.namespaces();
+        names.extend(store.policy().explicit_namespaces());
+        names.sort();
+        names.dedup();
+        let mesh: Vec<NamespaceName> = names
             .into_iter()
             .filter(|ns| store.policy().policy(ns).is_mesh())
             .collect();
