@@ -7,6 +7,14 @@
 //! allocating; validation demands a canonical (strictly ascending) form;
 //! verification checks the origin's signature over the canonical bytes. Time
 //! is never read: epochs are carried in the data.
+//!
+//! Security contract: `decode` / `from_bytes` accept untrusted bytes and do NOT
+//! authenticate; `SignedDeltaBatch::verify` (structure, then strict ed25519
+//! over every field) must pass before any counter is merged, and
+//! `Cortex::merge` does that. Signatures bind the origin and every entry but
+//! NOT a namespace or cortex instance: a batch valid for one `Cortex` is valid
+//! for another with the same peers. Callers that run several namespaces must
+//! keep peers and transport separate per namespace.
 
 use crate::error::{CortexError, Result};
 use crate::graph::Observation;
@@ -21,11 +29,15 @@ pub const MAX_TOTAL_MILLI: u32 = 1_000_000;
 /// Largest encoded signed batch accepted by the decoders.
 pub const MAX_SIGNED_BATCH_BYTES: usize = 64 * 1024;
 
+/// What a graph node identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
+    /// A catalog segment id.
     Segment,
+    /// A concept id.
     Concept,
+    /// A vector record id.
     VectorRecord,
 }
 
@@ -48,16 +60,25 @@ impl NodeKind {
     }
 }
 
+/// A node of the pathway graph: kind plus content id. Ordered kind first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GraphNode {
+    /// Node kind.
     pub kind: NodeKind,
+    /// Content-addressed id.
     pub id: Hash32,
 }
 
 /// Undirected learned pathway; endpoints stored in ascending order.
+///
+/// SECURITY: fields are public and `Deserialize`, so a value from outside may
+/// be non-canonical. Every entry point of this crate re-checks
+/// [`EdgeKey::is_canonical`]; build keys with [`EdgeKey::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EdgeKey {
+    /// Lower endpoint.
     pub a: GraphNode,
+    /// Higher endpoint.
     pub b: GraphNode,
 }
 
@@ -89,8 +110,11 @@ impl EdgeKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
+    /// Both items were retrieved for one query.
     CoRetrieved,
+    /// Both items were cited together.
     CoCited,
+    /// The pair was part of an answer with a positive outcome.
     PositiveOutcome,
 }
 
@@ -118,17 +142,23 @@ impl Cause {
 pub struct Weight(pub u32);
 
 impl Weight {
+    /// Saturation ceiling for any weight.
     pub const CAP: u32 = 10_000;
 
+    /// Clamp `v` to [`Weight::CAP`]; never fails.
     pub fn saturating(v: u64) -> Self {
         Self(u32::try_from(v.min(u64::from(Self::CAP))).unwrap_or(Self::CAP))
     }
 }
 
+/// One cumulative counter of a batch. Untrusted when decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeltaEntry {
+    /// Canonical edge.
     pub edge: EdgeKey,
+    /// Epoch the counter belongs to (`<=` the batch epoch).
     pub epoch: u64,
+    /// Reinforcement cause.
     pub cause: Cause,
     /// Cumulative total this origin has contributed for (edge, epoch, cause).
     pub total_milli: u32,
@@ -137,16 +167,22 @@ pub struct DeltaEntry {
 /// What a node publishes: its own counters only, signed by its identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeltaBatch {
+    /// Node whose counters these are; must equal the signer.
     pub origin: NodeId,
+    /// Epoch at which the batch was cut.
     pub epoch: u64,
     /// At most [`MAX_BATCH_ENTRIES`] entries, strictly ascending by
     /// `(edge, epoch, cause)`, each `epoch <= batch.epoch`, `total_milli > 0`.
     pub entries: Vec<DeltaEntry>,
 }
 
+/// A batch plus the origin's signature over its canonical bytes. Untrusted
+/// until [`SignedDeltaBatch::verify`] passes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedDeltaBatch {
+    /// The signed content.
     pub batch: DeltaBatch,
+    /// Signature by `batch.origin`.
     pub signature: Signature,
 }
 
@@ -168,7 +204,7 @@ impl DeltaBatch {
         c.finish()
     }
 
-    /// Sort entries into canonical order, merging duplicates with `max`.
+    /// Local, trusted use (before signing). Sort entries into canonical order, merging duplicates with `max`.
     pub fn normalise(&mut self) {
         self.entries.sort_by_key(entry_key);
         let mut out: Vec<DeltaEntry> = Vec::with_capacity(self.entries.len());
@@ -183,7 +219,8 @@ impl DeltaBatch {
         self.entries = out;
     }
 
-    /// Structural validation; fails closed.
+    /// Structural validation; fails closed. Checks count, canonical edges,
+    /// epochs, total range and strict ascending order. Does not authenticate.
     pub fn validate(&self) -> Result<()> {
         if self.entries.len() > MAX_BATCH_ENTRIES {
             return Err(CortexError::LimitExceeded("batch entries"));
@@ -208,7 +245,8 @@ impl DeltaBatch {
         Ok(())
     }
 
-    /// Decode canonical bytes. Hostile input: size is checked before any
+    /// Decode canonical bytes (untrusted; does not validate order or
+    /// authenticate; call `validate`/`verify`). Hostile input: size is checked before any
     /// parsing and the count before allocation; never panics.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes)?;
@@ -321,7 +359,7 @@ impl<'a> Reader<'a> {
 }
 
 impl SignedDeltaBatch {
-    /// Sign `batch` (normalised first). The identity must be the origin.
+    /// Local use only. Sign `batch` (normalised and validated first). The identity must be the origin.
     pub fn sign(identity: &NodeIdentity, mut batch: DeltaBatch) -> Result<Self> {
         if identity.node_id() != batch.origin {
             return Err(CortexError::Rejected("signer is not the batch origin"));
@@ -332,7 +370,8 @@ impl SignedDeltaBatch {
         Ok(Self { batch, signature })
     }
 
-    /// Structure then signature; must pass before any counter is merged.
+    /// Structure then strict signature; must pass before any counter is
+    /// merged. Safe on untrusted input; cost is one ed25519 verification.
     pub fn verify(&self) -> Result<()> {
         self.batch.validate()?;
         self.batch
@@ -341,7 +380,7 @@ impl SignedDeltaBatch {
             .map_err(|_| CortexError::Verification("batch signature"))
     }
 
-    /// Wire bytes: canonical batch, tag 0 (ed25519), 64 signature bytes.
+    /// Wire bytes (output only): canonical batch, tag 0 (ed25519), 64 signature bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = self.batch.canonical();
         let Signature::Ed25519(sig) = &self.signature;
@@ -350,7 +389,8 @@ impl SignedDeltaBatch {
         out
     }
 
-    /// Decode wire bytes; does NOT verify. Never panics.
+    /// Decode untrusted wire bytes (at most [`MAX_SIGNED_BATCH_BYTES`]; entry
+    /// count checked before allocation); does NOT verify. Never panics.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes)?;
         let batch = r.batch()?;
@@ -373,10 +413,16 @@ impl SignedDeltaBatch {
 
 /// A reinforcement event signed by the author for one epoch. Replays are
 /// rejected by digest within the epoch and by epoch afterwards.
+///
+/// SECURITY: the signature covers author, edge, cause and epoch, with domain
+/// `cortex-observation`; it does not cover a namespace (see module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedObservation {
+    /// The event.
     pub observation: Observation,
+    /// Epoch the author signed for; must be the open epoch when applied.
     pub epoch: u64,
+    /// Signature by `observation.author`.
     pub signature: Signature,
 }
 
@@ -402,6 +448,8 @@ impl SignedObservation {
         })
     }
 
+    /// Check the edge is canonical and the author's strict signature.
+    /// Safe on untrusted input.
     pub fn verify(&self) -> Result<()> {
         if !self.observation.edge.is_canonical() {
             return Err(CortexError::Rejected("edge not canonical"));
