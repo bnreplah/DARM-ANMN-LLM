@@ -1,0 +1,37 @@
+//! `darm-context`: memory that runs behind the system, so prompts carry
+//! `darm://ctx/<hash>` references instead of content.
+//!
+//! STEP 0 SKELETON. Public types and signatures follow `architecture.md`
+//! section F.2 as amended by PLAN.md; behaviour is implemented by package P2.
+//! Unfinished functions return [`ContextError::Unimplemented`]; nothing here
+//! panics. Library rules: no network, no `unsafe`, no randomness, time is a
+//! caller-supplied `now_ms`, all sizes bounded before allocation.
+#![forbid(unsafe_code)]
+
+pub mod anchor;
+pub mod blob;
+pub mod embed;
+pub mod error;
+pub mod head;
+pub mod namespace;
+pub mod placement;
+pub mod policy;
+pub mod reference;
+pub mod render;
+pub mod store;
+pub mod sync;
+pub mod wire;
+
+pub use anchor::*;
+pub use blob::*;
+pub use embed::*;
+pub use error::*;
+pub use head::*;
+pub use namespace::*;
+pub use placement::*;
+pub use policy::*;
+pub use reference::*;
+pub use render::*;
+pub use store::*;
+pub use sync::*;
+pub use wire::*;
