@@ -2416,13 +2416,9 @@ dependencies = [
 name = "darm-cortex"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "darm-context",
  "darm-core",
- "darm-vector",
  "serde",
- "serde_json",
- "tempfile",
  "thiserror 2.0.21",
 ]
 

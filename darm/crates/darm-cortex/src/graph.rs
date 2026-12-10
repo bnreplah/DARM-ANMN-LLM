@@ -127,6 +127,7 @@ pub struct Cortex {
     learn: LearnParams,
     abuse: AbuseLimits,
     local: NodeId,
+    namespace: Hash32,
     ready: bool,
     decay: Vec<u64>,
     retain: usize,
@@ -196,6 +197,7 @@ impl Cortex {
             learn,
             abuse,
             local,
+            namespace: Hash32::ZERO,
             ready,
             decay,
             retain: DEFAULT_RETAIN_EPOCHS,
@@ -227,6 +229,19 @@ impl Cortex {
     pub fn with_retention(mut self, epochs: usize) -> Self {
         self.retain = epochs.clamp(1, MAX_RETAIN_EPOCHS);
         self
+    }
+
+    /// Bind this cortex to a namespace (default: all zero). Builder; call
+    /// before sharing. Signed records for any other namespace are rejected.
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: Hash32) -> Self {
+        self.namespace = namespace;
+        self
+    }
+
+    /// The namespace this cortex accepts and exports.
+    pub fn namespace(&self) -> &Hash32 {
+        &self.namespace
     }
 
     /// The (validated) parameters in force.
@@ -357,6 +372,11 @@ impl Cortex {
     ) -> Result<()> {
         let author = signed.observation.author;
         self.admit(&author, reputation)?;
+        // SECURITY: cheap namespace check first; the signature covers it, so a
+        // record signed for another namespace cannot be replayed here.
+        if signed.namespace != self.namespace {
+            return Err(CortexError::Rejected("namespace mismatch"));
+        }
         signed.verify()?;
         let digest = signed.digest();
         let mut budget = self.lock_budget_for_write(&author)?;
@@ -526,6 +546,9 @@ impl Cortex {
     pub fn merge(&self, batch: &SignedDeltaBatch, reputation: &dyn ReputationView) -> Result<()> {
         let origin = batch.batch.origin;
         self.admit(&origin, reputation)?;
+        if batch.batch.namespace != self.namespace {
+            return Err(CortexError::Rejected("namespace mismatch"));
+        }
         batch.verify()?;
         let digest = batch.digest();
         let mut budget = self.lock_budget_for_write(&origin)?;
@@ -619,6 +642,7 @@ impl Cortex {
         entries
             .chunks(MAX_BATCH_ENTRIES)
             .map(|c| DeltaBatch {
+                namespace: self.namespace,
                 origin: self.local,
                 epoch,
                 entries: c.to_vec(),
@@ -907,6 +931,7 @@ mod tests {
         SignedDeltaBatch::sign(
             id,
             DeltaBatch {
+                namespace: Hash32::ZERO,
                 origin: id.node_id(),
                 epoch,
                 entries,

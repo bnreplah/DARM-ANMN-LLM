@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use darm_core::NodeId;
+use darm_core::{Hash32, NodeId};
 use darm_cortex::{
     AbuseLimits, Cause, Cortex, CortexError, DeltaBatch, DeltaEntry, LearnParams, Observation,
     SignedDeltaBatch, SignedObservation, Snapshot,
@@ -179,6 +179,7 @@ fn quarantine_and_rebuild_restores_the_clean_root_and_attributes() {
 
 fn signed_batch(id: &darm_core::NodeIdentity, total: u32) -> SignedDeltaBatch {
     let batch = DeltaBatch {
+        namespace: Hash32::ZERO,
         origin: id.node_id(),
         epoch: 0,
         entries: vec![DeltaEntry {
@@ -219,6 +220,7 @@ fn forged_unsigned_or_inflated_peer_batches_are_bounded() {
     assert!(ev.contains(&signed_batch(&id, 1_000_000).digest()));
     // too far in the future
     let far = DeltaBatch {
+        namespace: Hash32::ZERO,
         origin: id.node_id(),
         epoch: 50,
         entries: vec![],
@@ -237,18 +239,18 @@ fn signed_observations_reject_replay_forgery_and_stale_epochs() {
         cause: Cause::CoCited,
         author: id.node_id(),
     };
-    let s = SignedObservation::sign(&id, o.clone(), 0).unwrap();
+    let s = SignedObservation::sign(&id, Hash32::ZERO, o.clone(), 0).unwrap();
     c.observe_signed(&s, &rep).unwrap();
     assert!(matches!(
         c.observe_signed(&s, &rep),
         Err(CortexError::Rejected("replayed event"))
     ));
-    let stale = SignedObservation::sign(&id, o.clone(), 7).unwrap();
+    let stale = SignedObservation::sign(&id, Hash32::ZERO, o.clone(), 7).unwrap();
     assert!(c.observe_signed(&stale, &rep).is_err());
-    let mut forged = SignedObservation::sign(&id, o.clone(), 0).unwrap();
+    let mut forged = SignedObservation::sign(&id, Hash32::ZERO, o.clone(), 0).unwrap();
     forged.observation.cause = Cause::PositiveOutcome;
     assert!(c.observe_signed(&forged, &rep).is_err());
-    assert!(SignedObservation::sign(&identity(7), o, 0).is_err());
+    assert!(SignedObservation::sign(&identity(7), Hash32::ZERO, o, 0).is_err());
     // the signed event is traceable: its digest is evidence for the counter
     assert!(c.evidence(&id.node_id(), 0).unwrap().contains(&s.digest()));
     let (snap, _): (std::sync::Arc<Snapshot>, _) = c.advance_epoch(0).unwrap();
@@ -258,4 +260,60 @@ fn signed_observations_reject_replay_forgery_and_stale_epochs() {
         "one event is below the creation threshold"
     );
     let _ = LearnParams::default();
+}
+
+#[test]
+fn records_signed_for_another_namespace_are_not_replayable() {
+    let ns_a = Hash32::digest("test-ns", b"A");
+    let ns_b = Hash32::digest("test-ns", b"B");
+    let id = identity(6);
+    let rep = Rep::all(1000);
+    let a = cortex(identity(0).node_id()).with_namespace(ns_a);
+    let b = cortex(identity(0).node_id()).with_namespace(ns_b);
+
+    let o = Observation {
+        edge: edge(1, 2),
+        cause: Cause::CoCited,
+        author: id.node_id(),
+    };
+    let signed = SignedObservation::sign(&id, ns_a, o, 0).unwrap();
+    a.observe_signed(&signed, &rep).unwrap();
+    assert_eq!(
+        b.observe_signed(&signed, &rep),
+        Err(CortexError::Rejected("namespace mismatch"))
+    );
+    // Relabelling the namespace breaks the signature instead.
+    let mut relabelled = signed.clone();
+    relabelled.namespace = ns_b;
+    assert!(matches!(
+        b.observe_signed(&relabelled, &rep),
+        Err(CortexError::Verification(_))
+    ));
+
+    let batch = DeltaBatch {
+        namespace: ns_a,
+        origin: id.node_id(),
+        epoch: 0,
+        entries: vec![DeltaEntry {
+            edge: edge(1, 2),
+            epoch: 0,
+            cause: Cause::CoCited,
+            total_milli: 100,
+        }],
+    };
+    let sb = SignedDeltaBatch::sign(&id, batch).unwrap();
+    a.merge(&sb, &rep).unwrap();
+    assert_eq!(
+        b.merge(&sb, &rep),
+        Err(CortexError::Rejected("namespace mismatch"))
+    );
+    let mut relabelled = sb.clone();
+    relabelled.batch.namespace = ns_b;
+    assert!(matches!(
+        b.merge(&relabelled, &rep),
+        Err(CortexError::Verification(_))
+    ));
+    assert_eq!(b.edge_count(), 0);
+    // export_local stamps the cortex's own namespace.
+    assert!(a.export_local(0).iter().all(|x| x.namespace == ns_a));
 }

@@ -1,3 +1,10 @@
+// Test code: long scenario tests are intentional.
+#![allow(
+    clippy::cognitive_complexity,
+    clippy::type_complexity,
+    clippy::cloned_ref_to_slice_refs,
+    clippy::needless_borrow
+)]
 mod common;
 use common::*;
 use darm_context::*;
@@ -18,7 +25,14 @@ fn agent(read: &[&str], write: &[&str]) -> Principal {
     }
 }
 
-const ALL_OPS: [Op; 6] = [Op::Read, Op::Write, Op::Delete, Op::List, Op::Anchor, Op::Serve];
+const ALL_OPS: [Op; 6] = [
+    Op::Read,
+    Op::Write,
+    Op::Delete,
+    Op::List,
+    Op::Anchor,
+    Op::Serve,
+];
 
 fn allowed(pol: &ContextPolicy, who: &Principal, n: &str, op: Op) -> bool {
     pol.check(who, &ns(n), op, 10).is_ok()
@@ -70,7 +84,10 @@ fn policy_matrix_every_op_principal_namespace() {
         }
     }
     // Peer: Serve only, only on Mesh; owner peer reads Owners-readable Mesh.
-    for (who, label) in [(Principal::Peer(other), "stranger"), (Principal::Peer(me), "owner")] {
+    for (who, label) in [
+        (Principal::Peer(other), "stranger"),
+        (Principal::Peer(me), "owner"),
+    ] {
         for n in [closed, "shared", "team", "apiread", "local"] {
             for o in ALL_OPS {
                 let expect = o == Op::Serve
@@ -104,9 +121,21 @@ fn denial_codes_and_size() {
     );
     // Closed default has 1 MiB cap too.
     let closed = ContextPolicy::closed(me);
-    assert!(closed.check(&Principal::Operator, &ns("any"), Op::Write, 1024 * 1024).is_ok());
-    assert!(closed.check(&Principal::Operator, &ns("any"), Op::Write, 1024 * 1024 + 1).is_err());
-    assert!(closed.check(&api(&["any"]), &ns("any"), Op::Read, 0).is_err());
+    assert!(
+        closed
+            .check(&Principal::Operator, &ns("any"), Op::Write, 1024 * 1024)
+            .is_ok()
+    );
+    assert!(
+        closed
+            .check(&Principal::Operator, &ns("any"), Op::Write, 1024 * 1024 + 1)
+            .is_err()
+    );
+    assert!(
+        closed
+            .check(&api(&["any"]), &ns("any"), Op::Read, 0)
+            .is_err()
+    );
 }
 
 #[test]
@@ -132,7 +161,9 @@ fn policy_json_validation_and_bounds() {
     let dup = format!(r#"{{"namespaces":{{{inner},{inner}}}}}"#);
     assert!(ContextPolicy::from_json(dup.as_bytes(), me).is_err());
     // reserved name, bad factor, oversize, deep nesting
-    assert!(ContextPolicy::from_json(good("").replace("\"a\"", "\"_ctx\"").as_bytes(), me).is_err());
+    assert!(
+        ContextPolicy::from_json(good("").replace("\"a\"", "\"_ctx\"").as_bytes(), me).is_err()
+    );
     let bad_factor = good("").replace(r#""LocalOnly""#, r#"{"Mesh":{"factor":9}}"#);
     assert!(ContextPolicy::from_json(bad_factor.as_bytes(), me).is_err());
     assert!(ContextPolicy::from_json(&vec![b' '; 300_000], me).is_err());
@@ -140,10 +171,7 @@ fn policy_json_validation_and_bounds() {
     assert!(ContextPolicy::from_json(deep.as_bytes(), me).is_err());
     // 65 namespaces rejected
     let many: Vec<String> = (0..65)
-        .map(|i| {
-            let e = inner.replacen("\"a\"", &format!("\"n{i}\""), 1);
-            e
-        })
+        .map(|i| inner.replacen("\"a\"", &format!("\"n{i}\""), 1))
         .collect();
     let body = format!(r#"{{"namespaces":{{{}}}}}"#, many.join(","));
     assert!(ContextPolicy::from_json(body.as_bytes(), me).is_err());
@@ -165,30 +193,66 @@ fn put_resolve_list_forget_roundtrip_and_hash_is_not_a_capability() {
     assert!(got.anchored);
     assert_eq!(got.origin, Origin::Local);
     // Range forms.
-    let b = ContextRef { id: r.id, range: Some(RefRange::Bytes { start: 10, end: 20 }) };
-    assert_eq!(s.resolve(&op, &ns("shared"), &b, 1_500).unwrap().bytes, body[10..20]);
-    let c = ContextRef { id: r.id, range: Some(RefRange::Chunk(1)) };
-    assert_eq!(s.resolve(&op, &ns("shared"), &c, 1_500).unwrap().bytes, body[16384..32768]);
-    let c2 = ContextRef { id: r.id, range: Some(RefRange::Chunk(3)) };
+    let b = ContextRef {
+        id: r.id,
+        range: Some(RefRange::Bytes { start: 10, end: 20 }),
+    };
+    assert_eq!(
+        s.resolve(&op, &ns("shared"), &b, 1_500).unwrap().bytes,
+        body[10..20]
+    );
+    let c = ContextRef {
+        id: r.id,
+        range: Some(RefRange::Chunk(1)),
+    };
+    assert_eq!(
+        s.resolve(&op, &ns("shared"), &c, 1_500).unwrap().bytes,
+        body[16384..32768]
+    );
+    let c2 = ContextRef {
+        id: r.id,
+        range: Some(RefRange::Chunk(3)),
+    };
     assert!(s.resolve(&op, &ns("shared"), &c2, 1_500).is_err());
     // Hash known, but not in this namespace's catalog.
-    assert_eq!(s.resolve(&op, &ns("team"), &r, 1_500), Err(ContextError::NotFound));
+    assert_eq!(
+        s.resolve(&op, &ns("team"), &r, 1_500),
+        Err(ContextError::NotFound)
+    );
     let apiu = api(&["apiread", "shared"]);
-    assert_eq!(s.resolve(&apiu, &ns("apiread"), &r, 1_500), Err(ContextError::NotFound));
+    assert_eq!(
+        s.resolve(&apiu, &ns("apiread"), &r, 1_500),
+        Err(ContextError::NotFound)
+    );
     // Denied (not just NotFound) when the principal may not read at all.
-    assert!(matches!(s.resolve(&api(&[]), &ns("shared"), &r, 1_500), Err(ContextError::Denied(_))));
+    assert!(matches!(
+        s.resolve(&api(&[]), &ns("shared"), &r, 1_500),
+        Err(ContextError::Denied(_))
+    ));
     // list: ordered, bounded.
     assert_eq!(s.list(&op, &ns("shared"), None, 10).unwrap().len(), 1);
     assert!(s.list(&op, &ns("shared"), None, 201).is_err());
     // Missing hash.
-    let ghost = ContextRef { id: ContextId(Hash32::ZERO), range: None };
-    assert_eq!(s.resolve(&op, &ns("shared"), &ghost, 1), Err(ContextError::NotFound));
+    let ghost = ContextRef {
+        id: ContextId(Hash32::ZERO),
+        range: None,
+    };
+    assert_eq!(
+        s.resolve(&op, &ns("shared"), &ghost, 1),
+        Err(ContextError::NotFound)
+    );
     // TTL.
-    assert_eq!(s.resolve(&op, &ns("shared"), &r, 1_000 + 604_800_001), Err(ContextError::Expired));
+    assert_eq!(
+        s.resolve(&op, &ns("shared"), &r, 1_000 + 604_800_001),
+        Err(ContextError::Expired)
+    );
     // Forget.
     assert!(s.forget(&op, &ns("shared"), &r.id, 3_000).unwrap());
     assert!(!s.forget(&op, &ns("shared"), &r.id, 3_000).unwrap());
-    assert_eq!(s.resolve(&op, &ns("shared"), &r, 3_100), Err(ContextError::NotFound));
+    assert_eq!(
+        s.resolve(&op, &ns("shared"), &r, 3_100),
+        Err(ContextError::NotFound)
+    );
     assert_eq!(s.stats().blobs, 0);
 }
 
@@ -231,7 +295,8 @@ fn limits_are_enforced() {
     let rep = s.sweep(1_000_000);
     assert_eq!(rep.expired, 1);
     assert_eq!(rep.freed_bytes, 100);
-    s.put(&op, &ns("q"), &[2u8; 100], meta(), me, 2_000_000).unwrap();
+    s.put(&op, &ns("q"), &[2u8; 100], meta(), me, 2_000_000)
+        .unwrap();
 }
 
 #[test]
@@ -259,7 +324,8 @@ fn persistence_restart_and_tamper_detection() {
     let (r, _) = {
         let mut s = open_dir(dir.path(), 1, matrix_policy(&me)).unwrap();
         let out = s.put(&op, &ns("shared"), &body, meta(), me, 5).unwrap();
-        s.scribe_ingest(&op, &ns("shared"), draft("persisted segment", 7), me, 6).unwrap();
+        s.scribe_ingest(&op, &ns("shared"), draft("persisted segment", 7), me, 6)
+            .unwrap();
         out
     };
     // Restart: everything is back and verified.
@@ -271,7 +337,12 @@ fn persistence_restart_and_tamper_detection() {
     }
     // Blob file on disk: flip one byte -> verification failure, never wrong bytes.
     let hex = r.id.0.to_hex();
-    let path = dir.path().join("blobs").join(&hex[..2]).join(&hex[2..4]).join(&hex);
+    let path = dir
+        .path()
+        .join("blobs")
+        .join(&hex[..2])
+        .join(&hex[2..4])
+        .join(&hex);
     let mut raw = std::fs::read(&path).unwrap();
     raw[100] ^= 1;
     std::fs::write(&path, &raw).unwrap();
@@ -283,16 +354,25 @@ fn persistence_restart_and_tamper_detection() {
         ));
         // Truncated blob likewise; an absent blob is `Missing`, not an error about content.
         std::fs::write(&path, &raw[..50]).unwrap();
-        assert!(matches!(s.resolve(&op, &ns("shared"), &r, 11), Err(ContextError::Verification(_))));
+        assert!(matches!(
+            s.resolve(&op, &ns("shared"), &r, 11),
+            Err(ContextError::Verification(_))
+        ));
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(s.resolve(&op, &ns("shared"), &r, 12), Err(ContextError::Missing(r.id)));
+        assert_eq!(
+            s.resolve(&op, &ns("shared"), &r, 12),
+            Err(ContextError::Missing(r.id))
+        );
     }
     // Tamper a catalog log byte (mid-log): replay refuses to open.
     let cat = dir.path().join("catalog.log");
     let mut log = std::fs::read(&cat).unwrap();
     log[20] ^= 0xff;
     std::fs::write(&cat, &log).unwrap();
-    assert!(matches!(open_dir(dir.path(), 1, matrix_policy(&me)), Err(ContextError::Corrupt(_))));
+    assert!(matches!(
+        open_dir(dir.path(), 1, matrix_policy(&me)),
+        Err(ContextError::Corrupt(_))
+    ));
 }
 
 #[test]
@@ -328,9 +408,23 @@ fn files_are_private() {
     let me = node(1);
     let dir = tempfile::tempdir().unwrap();
     let mut s = open_dir(dir.path(), 1, matrix_policy(&me)).unwrap();
-    let (r, _) = s.put(&Principal::Operator, &ns("shared"), b"private", meta(), me, 1).unwrap();
+    let (r, _) = s
+        .put(
+            &Principal::Operator,
+            &ns("shared"),
+            b"private",
+            meta(),
+            me,
+            1,
+        )
+        .unwrap();
     let hex = r.id.0.to_hex();
-    let path = dir.path().join("blobs").join(&hex[..2]).join(&hex[2..4]).join(&hex);
+    let path = dir
+        .path()
+        .join("blobs")
+        .join(&hex[..2])
+        .join(&hex[2..4])
+        .join(&hex);
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(path.parent().unwrap()), 0o700);
@@ -345,11 +439,28 @@ fn denied_operations_are_audited_and_do_not_leak() {
     let before = s.audit_len();
     let a = api(&[]);
     assert!(s.put(&a, &ns("shared"), b"x", meta(), me, 1).is_err());
-    assert!(s.resolve(&a, &ns("shared"), &ContextRef { id: ContextId(Hash32::ZERO), range: None }, 2).is_err());
-    assert!(s.forget(&a, &ns("shared"), &ContextId(Hash32::ZERO), 3).is_err());
+    assert!(
+        s.resolve(
+            &a,
+            &ns("shared"),
+            &ContextRef {
+                id: ContextId(Hash32::ZERO),
+                range: None
+            },
+            2
+        )
+        .is_err()
+    );
+    assert!(
+        s.forget(&a, &ns("shared"), &ContextId(Hash32::ZERO), 3)
+            .is_err()
+    );
     let tail = s.audit_tail(10);
     assert_eq!(s.audit_len(), before + 3);
-    assert!(tail.iter().all(|e| matches!(e.kind, AuditKind::Deny { .. })));
+    assert!(
+        tail.iter()
+            .all(|e| matches!(e.kind, AuditKind::Deny { .. }))
+    );
     assert!(tail.iter().all(|e| e.principal == "api"));
     verify_chain(s.audit_tail(1000).as_slice()).unwrap();
 }
@@ -378,7 +489,15 @@ fn audit_event_rewritten_with_valid_frame_checksum_breaks_chain_on_open() {
     {
         let mut s = open_dir(dir.path(), 1, matrix_policy(&me)).unwrap();
         for i in 0..3u8 {
-            s.put(&Principal::Operator, &ns("shared"), &[i + 1; 10], meta(), me, 1).unwrap();
+            s.put(
+                &Principal::Operator,
+                &ns("shared"),
+                &[i + 1; 10],
+                meta(),
+                me,
+                1,
+            )
+            .unwrap();
         }
     }
     let aud = dir.path().join("audit.log");
@@ -389,7 +508,11 @@ fn audit_event_rewritten_with_valid_frame_checksum_breaks_chain_on_open() {
     std::fs::remove_file(&aud).unwrap();
     let mut f = util::open_log_append(&aud).unwrap();
     for (i, frame) in frames.iter().enumerate() {
-        let bytes = if i == 1 { serde_json::to_vec(&ev).unwrap() } else { frame.clone() };
+        let bytes = if i == 1 {
+            serde_json::to_vec(&ev).unwrap()
+        } else {
+            frame.clone()
+        };
         util::append_frame(&mut f, &bytes).unwrap();
     }
     drop(f);

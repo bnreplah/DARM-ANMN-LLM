@@ -10,11 +10,12 @@
 //!
 //! Security contract: `decode` / `from_bytes` accept untrusted bytes and do NOT
 //! authenticate; `SignedDeltaBatch::verify` (structure, then strict ed25519
-//! over every field) must pass before any counter is merged, and
+//! over every field, namespace included) must pass before any counter is merged, and
 //! `Cortex::merge` does that. Signatures bind the origin and every entry but
-//! NOT a namespace or cortex instance: a batch valid for one `Cortex` is valid
-//! for another with the same peers. Callers that run several namespaces must
-//! keep peers and transport separate per namespace.
+//! the namespace they were made for: both records carry a 32-byte `namespace`
+//! inside the signed bytes, and a `Cortex` rejects any record whose namespace is
+//! not its own (`Cortex::with_namespace`), so a record signed for one namespace
+//! cannot be replayed into another.
 
 use crate::error::{CortexError, Result};
 use crate::graph::Observation;
@@ -167,6 +168,8 @@ pub struct DeltaEntry {
 /// What a node publishes: its own counters only, signed by its identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeltaBatch {
+    /// Namespace this batch is for; inside the signed bytes.
+    pub namespace: Hash32,
     /// Node whose counters these are; must equal the signer.
     pub origin: NodeId,
     /// Epoch at which the batch was cut.
@@ -194,7 +197,8 @@ impl DeltaBatch {
     /// Canonical bytes, domain `cortex-delta`.
     pub fn canonical(&self) -> Vec<u8> {
         let mut c = Canonical::new("cortex-delta");
-        c.fixed32(self.origin.as_bytes())
+        c.fixed32(self.namespace.as_bytes())
+            .fixed32(self.origin.as_bytes())
             .u64(self.epoch)
             .u32(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         for e in &self.entries {
@@ -332,6 +336,7 @@ impl<'a> Reader<'a> {
         if self.take(want.len())? != want {
             return Err(CortexError::Rejected("bad domain"));
         }
+        let namespace = Hash32(self.arr()?);
         let origin = NodeId(self.arr()?);
         let epoch = self.u64()?;
         let count = usize::try_from(self.u32()?).unwrap_or(usize::MAX);
@@ -343,6 +348,7 @@ impl<'a> Reader<'a> {
             entries.push(self.entry()?);
         }
         Ok(DeltaBatch {
+            namespace,
             origin,
             epoch,
             entries,
@@ -414,10 +420,12 @@ impl SignedDeltaBatch {
 /// A reinforcement event signed by the author for one epoch. Replays are
 /// rejected by digest within the epoch and by epoch afterwards.
 ///
-/// SECURITY: the signature covers author, edge, cause and epoch, with domain
-/// `cortex-observation`; it does not cover a namespace (see module docs).
+/// SECURITY: the signature covers namespace, author, edge, cause and epoch,
+/// with domain `cortex-observation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedObservation {
+    /// Namespace signed for; must equal the receiving cortex's namespace.
+    pub namespace: Hash32,
     /// The event.
     pub observation: Observation,
     /// Epoch the author signed for; must be the open epoch when applied.
@@ -427,21 +435,29 @@ pub struct SignedObservation {
 }
 
 impl SignedObservation {
-    fn message(observation: &Observation, epoch: u64) -> Vec<u8> {
+    fn message(namespace: &Hash32, observation: &Observation, epoch: u64) -> Vec<u8> {
         let mut c = Canonical::new("cortex-observation");
-        c.fixed32(observation.author.as_bytes());
+        c.fixed32(namespace.as_bytes())
+            .fixed32(observation.author.as_bytes());
         observation.edge.encode(&mut c);
         c.u8(observation.cause.code()).u64(epoch);
         c.finish()
     }
 
-    /// Sign an observation for `epoch`; the identity must be the author.
-    pub fn sign(identity: &NodeIdentity, observation: Observation, epoch: u64) -> Result<Self> {
+    /// Sign an observation for `epoch` in `namespace`; the identity must be
+    /// the author.
+    pub fn sign(
+        identity: &NodeIdentity,
+        namespace: Hash32,
+        observation: Observation,
+        epoch: u64,
+    ) -> Result<Self> {
         if identity.node_id() != observation.author {
             return Err(CortexError::Rejected("signer is not the author"));
         }
-        let signature = identity.sign(&Self::message(&observation, epoch));
+        let signature = identity.sign(&Self::message(&namespace, &observation, epoch));
         Ok(Self {
+            namespace,
             observation,
             epoch,
             signature,
@@ -457,7 +473,7 @@ impl SignedObservation {
         self.observation
             .author
             .verify(
-                &Self::message(&self.observation, self.epoch),
+                &Self::message(&self.namespace, &self.observation, self.epoch),
                 &self.signature,
             )
             .map_err(|_| CortexError::Verification("observation signature"))
@@ -465,7 +481,7 @@ impl SignedObservation {
 
     /// Digest identifying this exact signed event (evidence key).
     pub fn digest(&self) -> Hash32 {
-        let mut m = Self::message(&self.observation, self.epoch);
+        let mut m = Self::message(&self.namespace, &self.observation, self.epoch);
         let Signature::Ed25519(sig) = &self.signature;
         m.extend_from_slice(sig);
         Hash32::digest("cortex-observation-id", &m)
@@ -485,6 +501,7 @@ mod tests {
 
     fn batch(origin: NodeId) -> DeltaBatch {
         let mut b = DeltaBatch {
+            namespace: Hash32::ZERO,
             origin,
             epoch: 5,
             entries: vec![

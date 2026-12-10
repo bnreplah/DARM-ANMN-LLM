@@ -1,3 +1,10 @@
+// Test code: long scenario tests are intentional.
+#![allow(
+    clippy::cognitive_complexity,
+    clippy::type_complexity,
+    clippy::cloned_ref_to_slice_refs,
+    clippy::needless_borrow
+)]
 mod common;
 use common::*;
 use darm_context::*;
@@ -7,9 +14,24 @@ fn filled() -> ContextStore {
     let me = node(1);
     let mut s = mem_store(1, matrix_policy(&me));
     for i in 0..7u8 {
-        s.put(&Principal::Operator, &ns("shared"), &[i + 1; 50], meta(), me, 10 + u64::from(i)).unwrap();
+        s.put(
+            &Principal::Operator,
+            &ns("shared"),
+            &[i + 1; 50],
+            meta(),
+            me,
+            10 + u64::from(i),
+        )
+        .unwrap();
     }
-    s.scribe_ingest(&Principal::Operator, &ns("shared"), draft("a row", 5), me, 30).unwrap();
+    s.scribe_ingest(
+        &Principal::Operator,
+        &ns("shared"),
+        draft("a row", 5),
+        me,
+        30,
+    )
+    .unwrap();
     s
 }
 
@@ -57,8 +79,18 @@ fn head_sign_verify_and_every_field_is_bound() {
     t.signature = Signature::Ed25519(b);
     assert!(t.verify().is_err());
     // Deterministic head id.
-    assert_eq!(head.id(), s.build_head(&ns("shared"), id.node_id(), 1, 100).unwrap().id());
-    assert_ne!(head.id(), s.build_head(&ns("shared"), id.node_id(), 2, 100).unwrap().id());
+    assert_eq!(
+        head.id(),
+        s.build_head(&ns("shared"), id.node_id(), 1, 100)
+            .unwrap()
+            .id()
+    );
+    assert_ne!(
+        head.id(),
+        s.build_head(&ns("shared"), id.node_id(), 2, 100)
+            .unwrap()
+            .id()
+    );
 }
 
 #[test]
@@ -66,7 +98,9 @@ fn blob_proofs_bind_position_and_size_and_detect_tamper() {
     let mut s = filled();
     let me = node(1);
     let head = s.build_head(&ns("shared"), me, 1, 100).unwrap();
-    let entries = s.list(&Principal::Operator, &ns("shared"), None, 100).unwrap();
+    let entries = s
+        .list(&Principal::Operator, &ns("shared"), None, 100)
+        .unwrap();
     assert_eq!(entries.len(), 8);
     for e in &entries {
         let bp = s.blob_proof(&ns("shared"), &e.id).unwrap();
@@ -93,9 +127,13 @@ fn blob_proofs_bind_position_and_size_and_detect_tamper() {
     lying.blob_count = 9;
     let bp = s.blob_proof(&ns("shared"), &entries[0].id).unwrap();
     assert!(!verify_blob_proof(&lying, &bp));
-    assert!(matches!(s.blob_proof(&ns("shared"), &ContextId(Hash32::ZERO)), Err(ContextError::NotFound)));
+    assert!(matches!(
+        s.blob_proof(&ns("shared"), &ContextId(Hash32::ZERO)),
+        Err(ContextError::NotFound)
+    ));
     // Forgetting a blob changes blobs_root and catalog_root consistently.
-    s.forget(&Principal::Operator, &ns("shared"), &entries[0].id, 200).unwrap();
+    s.forget(&Principal::Operator, &ns("shared"), &entries[0].id, 200)
+        .unwrap();
     let head2 = s.build_head(&ns("shared"), me, 2, 201).unwrap();
     assert_ne!(head2.blobs_root, head.blobs_root);
     assert_eq!(head2.blob_count, 7);
@@ -105,7 +143,11 @@ fn blob_proofs_bind_position_and_size_and_detect_tamper() {
 fn anchor_record_and_parse_are_strict() {
     let s = filled();
     let id = ident(1);
-    let signed = SignedHead::sign(&id, s.build_head(&ns("shared"), id.node_id(), 5, 100).unwrap()).unwrap();
+    let signed = SignedHead::sign(
+        &id,
+        s.build_head(&ns("shared"), id.node_id(), 5, 100).unwrap(),
+    )
+    .unwrap();
     let rec = anchor_record(&signed, Some(Hash32::ZERO), 777).unwrap();
     assert_eq!(rec.author, id.node_id());
     assert_eq!(rec.scope, darm_memory::Scope::Mesh);
@@ -153,13 +195,26 @@ fn owner_policy() -> NamespacePolicy {
 fn verify_head_signature_owner_anchor_finalization() {
     let s = filled();
     let id = ident(1);
-    let head = |epoch: u64, at: u64| SignedHead::sign(&id, s.build_head(&ns("shared"), id.node_id(), epoch, at).unwrap()).unwrap();
+    let head = |epoch: u64, at: u64| {
+        SignedHead::sign(
+            &id,
+            s.build_head(&ns("shared"), id.node_id(), epoch, at)
+                .unwrap(),
+        )
+        .unwrap()
+    };
     let h1 = head(1, 100);
     let mut view = FakeView::default();
     // Unanchored.
-    assert_eq!(verify_head(&h1, &owner_policy(), &view), Err(ContextError::Unanchored));
+    assert_eq!(
+        verify_head(&h1, &owner_policy(), &view),
+        Err(ContextError::Unanchored)
+    );
     view.anchor(&h1, false);
-    assert_eq!(verify_head(&h1, &owner_policy(), &view), Err(ContextError::Unanchored)); // not finalized
+    assert_eq!(
+        verify_head(&h1, &owner_policy(), &view),
+        Err(ContextError::Unanchored)
+    ); // not finalized
     view.anchor(&h1, true);
     let ok = verify_head(&h1, &owner_policy(), &view).unwrap();
     assert!(ok.finalized);
@@ -167,22 +222,44 @@ fn verify_head_signature_owner_anchor_finalization() {
     // Flip signature / owner not in policy / anchor owner mismatch.
     let mut bad = h1.clone();
     bad.head.created_ms += 1;
-    assert!(matches!(verify_head(&bad, &owner_policy(), &view), Err(ContextError::Verification(_))));
+    assert!(matches!(
+        verify_head(&bad, &owner_policy(), &view),
+        Err(ContextError::Verification(_))
+    ));
     let mut other = NamespacePolicy::closed_default(node(9));
     other.owners = vec![node(9)];
-    assert_eq!(verify_head(&h1, &other, &view), Err(ContextError::Denied(DenyCode::Principal)));
+    assert_eq!(
+        verify_head(&h1, &other, &view),
+        Err(ContextError::Denied(DenyCode::Principal))
+    );
     let mut wrong_owner = FakeView::default();
     wrong_owner.anchors.insert(
         h1.head.id(),
-        AnchoredHead { owner: node(5), epoch: 1, memory_id: Hash32::ZERO, finalized: true },
+        AnchoredHead {
+            owner: node(5),
+            epoch: 1,
+            memory_id: Hash32::ZERO,
+            finalized: true,
+        },
     );
-    assert!(matches!(verify_head(&h1, &owner_policy(), &wrong_owner), Err(ContextError::Verification(_))));
+    assert!(matches!(
+        verify_head(&h1, &owner_policy(), &wrong_owner),
+        Err(ContextError::Verification(_))
+    ));
     let mut wrong_epoch = FakeView::default();
     wrong_epoch.anchors.insert(
         h1.head.id(),
-        AnchoredHead { owner: id.node_id(), epoch: 2, memory_id: Hash32::ZERO, finalized: true },
+        AnchoredHead {
+            owner: id.node_id(),
+            epoch: 2,
+            memory_id: Hash32::ZERO,
+            finalized: true,
+        },
     );
-    assert!(matches!(verify_head(&h1, &owner_policy(), &wrong_epoch), Err(ContextError::Verification(_))));
+    assert!(matches!(
+        verify_head(&h1, &owner_policy(), &wrong_epoch),
+        Err(ContextError::Verification(_))
+    ));
 }
 
 #[test]
@@ -190,21 +267,31 @@ fn epoch_rollback_and_equivocation() {
     let s = filled();
     let id = ident(1);
     let owner = id.node_id();
-    let head = |epoch: u64, at: u64| SignedHead::sign(&id, s.build_head(&ns("shared"), owner, epoch, at).unwrap()).unwrap();
+    let head = |epoch: u64, at: u64| {
+        SignedHead::sign(&id, s.build_head(&ns("shared"), owner, epoch, at).unwrap()).unwrap()
+    };
     let (h2, h3) = (head(2, 200), head(3, 300));
     let mut view = FakeView::default();
     view.anchor(&h2, true);
     view.anchor(&h3, true);
     // Rollback: an older, genuinely anchored head presented after epoch 3 is stale.
-    assert!(matches!(verify_head(&h2, &owner_policy(), &view), Err(ContextError::Verification(m)) if m == "epoch rollback"));
+    assert!(
+        matches!(verify_head(&h2, &owner_policy(), &view), Err(ContextError::Verification(m)) if m == "epoch rollback")
+    );
     verify_head(&h3, &owner_policy(), &view).unwrap();
     // Equivocation: a second head with the same (owner, ns, epoch) but different content.
     let twin = head(3, 301);
     assert_ne!(twin.head.id(), h3.head.id());
-    assert_eq!(verify_head(&twin, &owner_policy(), &view), Err(ContextError::Equivocation(owner)));
+    assert_eq!(
+        verify_head(&twin, &owner_policy(), &view),
+        Err(ContextError::Equivocation(owner))
+    );
     assert_eq!(detect_equivocation(&h3, &twin), Some(owner));
     assert_eq!(detect_equivocation(&h3, &h3), None);
     assert_eq!(detect_equivocation(&h2, &h3), None);
     // A future-epoch head that is not anchored is merely unanchored.
-    assert_eq!(verify_head(&head(9, 900), &owner_policy(), &view), Err(ContextError::Unanchored));
+    assert_eq!(
+        verify_head(&head(9, 900), &owner_policy(), &view),
+        Err(ContextError::Unanchored)
+    );
 }

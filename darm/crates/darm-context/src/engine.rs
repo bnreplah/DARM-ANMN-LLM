@@ -182,7 +182,11 @@ fn base_scores(state: &NsState, p: &QueryProfile) -> Result<BTreeMap<SegmentId, 
     Ok(out)
 }
 
-fn top_by_total(scores: &BTreeMap<SegmentId, Acc>, n: usize, positive_only: bool) -> Vec<(SegmentId, i64)> {
+fn top_by_total(
+    scores: &BTreeMap<SegmentId, Acc>,
+    n: usize,
+    positive_only: bool,
+) -> Vec<(SegmentId, i64)> {
     let mut v: Vec<(SegmentId, i64)> = scores
         .iter()
         .map(|(id, a)| (*id, a.total()))
