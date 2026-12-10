@@ -2,6 +2,7 @@ use crate::reference::ContextId;
 use darm_core::NodeId;
 use thiserror::Error;
 
+/// Errors never carry content, secrets or file paths: I/O errors keep only their kind, verification errors a fixed label.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ContextError {
     #[error("malformed reference: {0}")]

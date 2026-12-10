@@ -39,6 +39,7 @@ fn valid_participant(s: &str) -> bool {
     !s.is_empty() && clean_text(s, MAX_PARTICIPANT_BYTES, false)
 }
 
+/// Id of a catalog row: `SegmentRow::id`, domain `ctx-segment`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SegmentId(pub Hash32);
 
@@ -122,6 +123,7 @@ impl SegmentRow {
     }
 }
 
+/// One outline node of a document row; bounded by `DocumentRow::validate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutlineNode {
     pub title: String,
@@ -219,6 +221,7 @@ pub struct Extent {
     pub value_milli: i32,
 }
 
+/// Named overlay of extents (reserved; custom overlays are not built in v1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overlay {
     /// `[a-z0-9_.-]{1,32}`

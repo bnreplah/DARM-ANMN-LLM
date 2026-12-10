@@ -198,7 +198,7 @@ impl NsState {
             .next();
         for (at, id) in prev.into_iter().chain(next) {
             let gap = at.abs_diff(row.start_ms);
-            let w = 60_000u64.saturating_mul(1000) / 60_000u64.saturating_add(gap);
+            let w = 60_000u64.saturating_mul(1000) / 60_000u64.saturating_add(gap).max(1);
             out.insert(*id, u16::try_from(w.min(1000)).unwrap_or(1000));
         }
     }
@@ -215,14 +215,17 @@ impl NsState {
                 .take(RELATION_SCAN)
             {
                 if id != seg {
-                    *shared.entry(*id).or_default() += 1;
+                    {
+                        let n = shared.entry(*id).or_default();
+                        *n = n.saturating_add(1);
+                    }
                 }
             }
         }
         for (id, n) in shared {
             out.insert(
                 id,
-                u16::try_from((n * 1000 / total).min(1000)).unwrap_or(1000),
+                u16::try_from((n.saturating_mul(1000) / total).min(1000)).unwrap_or(1000),
             );
         }
     }
@@ -238,7 +241,10 @@ impl NsState {
                 .take(RELATION_SCAN)
             {
                 if id != seg {
-                    *shared.entry(*id).or_default() += 1;
+                    {
+                        let n = shared.entry(*id).or_default();
+                        *n = n.saturating_add(1);
+                    }
                 }
             }
         }
@@ -247,7 +253,7 @@ impl NsState {
             let denom = u64::try_from(row.concepts.len().max(other).max(1)).unwrap_or(1);
             out.insert(
                 id,
-                u16::try_from((n * 1000 / denom).min(1000)).unwrap_or(1000),
+                u16::try_from((n.saturating_mul(1000) / denom).min(1000)).unwrap_or(1000),
             );
         }
     }
@@ -269,9 +275,13 @@ impl NsState {
             let Some(b) = self.segments.get(id).and_then(|r| r.affect) else {
                 continue;
             };
-            let d = (i64::from(a.valence_milli) - i64::from(b.valence_milli)).abs()
-                + (i64::from(a.activation_milli) - i64::from(b.activation_milli)).abs();
-            let w = (1000 - d.min(1000)).max(0);
+            let d = i64::from(a.valence_milli)
+                .abs_diff(i64::from(b.valence_milli))
+                .saturating_add(
+                    i64::from(a.activation_milli).abs_diff(i64::from(b.activation_milli)),
+                );
+            let d = i64::try_from(d).unwrap_or(i64::MAX);
+            let w = 1000i64.saturating_sub(d.min(1000)).max(0);
             out.insert(*id, u16::try_from(w).unwrap_or(0));
         }
     }

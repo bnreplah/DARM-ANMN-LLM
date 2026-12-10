@@ -133,7 +133,7 @@ fn encode_frame(previous: &[u8; CHECKSUM_LEN], event: &JournalEvent) -> Result<V
     }
     let len =
         u32::try_from(payload.len()).map_err(|_| OrchError::LimitExceeded("journal frame"))?;
-    let mut frame = Vec::with_capacity(HEADER_LEN + payload.len());
+    let mut frame = Vec::with_capacity(HEADER_LEN.saturating_add(payload.len()));
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&checksum(previous, &payload));
     frame.extend_from_slice(&payload);
@@ -284,7 +284,9 @@ impl FileJournal {
             use std::os::unix::fs::MetadataExt;
             let held = file.metadata().map_err(|e| io_err(&e))?;
             let named = std::fs::symlink_metadata(&self.path).map_err(|e| io_err(&e))?;
-            if !named.file_type().is_file() || held.dev() != named.dev() || held.ino() != named.ino()
+            if !named.file_type().is_file()
+                || held.dev() != named.dev()
+                || held.ino() != named.ino()
             {
                 return Err(OrchError::Journal("not a regular file".into()));
             }
@@ -497,6 +499,99 @@ mod tests {
         let link = dir.path().join("link.log");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(FileJournal::open(link).is_err());
+    }
+
+    /// Split a journal image into its frames (test helper).
+    fn frames(data: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut pos = MAGIC.len();
+        while pos < data.len() {
+            let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
+            let end = pos + HEADER_LEN + len;
+            out.push(data[pos..end].to_vec());
+            pos = end;
+        }
+        out
+    }
+
+    fn rebuild(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = MAGIC.to_vec();
+        for part in parts {
+            data.extend_from_slice(part);
+        }
+        data
+    }
+
+    #[test]
+    fn deleting_or_reordering_a_middle_frame_is_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("j.log");
+        let mut j = FileJournal::open(path.clone()).unwrap();
+        for n in 0..5 {
+            j.append(&cancelled(n)).unwrap();
+        }
+        drop(j);
+        let original = std::fs::read(&path).unwrap();
+        let parts = frames(&original);
+        assert_eq!(parts.len(), 5);
+        // Whole frames removed from the middle.
+        let mut cut = parts.clone();
+        cut.remove(2);
+        std::fs::write(&path, rebuild(&cut)).unwrap();
+        assert!(matches!(
+            FileJournal::open(path.clone()),
+            Err(OrchError::Journal(_))
+        ));
+        // Two frames swapped.
+        let mut swapped = parts.clone();
+        swapped.swap(1, 3);
+        std::fs::write(&path, rebuild(&swapped)).unwrap();
+        assert!(FileJournal::open(path.clone()).is_err());
+        // A frame replayed in the middle (duplicated).
+        let mut dup = parts.clone();
+        dup.insert(2, parts[1].clone());
+        std::fs::write(&path, rebuild(&dup)).unwrap();
+        assert!(FileJournal::open(path.clone()).is_err());
+        // The untouched image still opens.
+        std::fs::write(&path, &original).unwrap();
+        let mut ok = FileJournal::open(path).unwrap();
+        assert_eq!(ok.replay().unwrap().len(), 5);
+        assert_eq!(ok.recovered_tail_bytes(), 0);
+    }
+
+    #[test]
+    fn a_dropped_tail_is_reported_not_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("j.log");
+        let mut j = FileJournal::open(path.clone()).unwrap();
+        j.append(&cancelled(1)).unwrap();
+        j.append(&cancelled(2)).unwrap();
+        drop(j);
+        let mut data = std::fs::read(&path).unwrap();
+        let cut = data.len() - 5;
+        data.truncate(cut);
+        std::fs::write(&path, &data).unwrap();
+        let j = FileJournal::open(path.clone()).unwrap();
+        assert!(j.recovered_tail_bytes() > 0);
+        drop(j);
+        // Appends after recovery chain from the last good frame.
+        let mut j = FileJournal::open(path.clone()).unwrap();
+        assert_eq!(j.recovered_tail_bytes(), 0);
+        j.append(&cancelled(3)).unwrap();
+        drop(j);
+        let mut j = FileJournal::open(path).unwrap();
+        assert_eq!(j.replay().unwrap(), vec![cancelled(1), cancelled(3)]);
+    }
+
+    #[test]
+    fn a_second_opener_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("j.log");
+        let first = FileJournal::open(path.clone()).unwrap();
+        assert!(FileJournal::open(path.clone()).is_err());
+        drop(first);
+        assert!(FileJournal::open(path).is_ok());
     }
 
     #[test]

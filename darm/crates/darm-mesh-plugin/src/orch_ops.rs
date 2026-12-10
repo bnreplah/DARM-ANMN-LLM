@@ -29,6 +29,11 @@ const MAX_PLAN_BYTES: usize = 512 * 1024;
 const MAX_WAIT_MS: u64 = 30_000;
 const MAX_ROUNDS: usize = 64;
 const MAX_TOOL_OUTPUT: usize = 256 * 1024;
+/// Largest prompt (template plus inputs) one orchestrated model call may send.
+const MAX_PROMPT_BYTES: usize = 1024 * 1024;
+/// Floor for token accounting: a model host that under-reports usage cannot
+/// make a call cheaper than one token per four bytes.
+const BYTES_PER_TOKEN_FLOOR: usize = 4;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -487,12 +492,16 @@ where
                 "{name}:\n{}\n\n",
                 String::from_utf8_lossy(&r.bytes)
             ));
+            if text.len() > MAX_PROMPT_BYTES {
+                return Err(bad("prompt is too large"));
+            }
         }
         Ok(text)
     });
     let Ok(prompt) = prompt else {
         return failed(FailKind::Invalid, "input reference could not be resolved");
     };
+    let prompt_len = prompt.len();
     let request = json!({
         "model": model,
         "max_tokens": max_output_tokens,
@@ -529,10 +538,14 @@ where
             .and_then(Value::as_u64)
             .unwrap_or(0)
     };
+    // SECURITY: usage numbers come from a (possibly remote) model host. Take
+    // the larger of what it reports and a floor derived from the bytes we
+    // actually sent and received, so under-reporting cannot dodge the budget.
+    let floor = |bytes: usize| u64::try_from(bytes / BYTES_PER_TOKEN_FLOOR).unwrap_or(u64::MAX);
     let cost = Cost {
         llm_calls: 1,
-        prompt_tokens: used("/usage/prompt_tokens"),
-        completion_tokens: used("/usage/completion_tokens"),
+        prompt_tokens: used("/usage/prompt_tokens").max(floor(prompt_len)),
+        completion_tokens: used("/usage/completion_tokens").max(floor(answer.len())),
         ..Cost::default()
     };
     store_output(
@@ -581,27 +594,29 @@ where
             ..
         } => {
             let tools = FabricTools { fabric: f.clone() };
-            let policy = darm_orchestrator::DefaultPolicy::conservative();
-            match tools.invoke(subject, &policy, name, args) {
-                Ok(value) => {
-                    let text = value.to_string();
-                    if text.len() > MAX_TOOL_OUTPUT {
-                        failed(FailKind::Invalid, "tool output too large")
-                    } else {
-                        store_output(
-                            f,
-                            subject,
-                            &ns,
-                            &text,
-                            format!("{name} ok"),
-                            Cost {
-                                tool_calls: 1,
-                                ..Cost::default()
-                            },
-                        )
+            match f.with_ctx(|rt| Ok(crate::ctx_runtime::orch_policy(&rt.cfg))) {
+                Err(_) => failed(FailKind::Invalid, "orchestrator policy is unavailable"),
+                Ok(policy) => match tools.invoke(subject, &policy, name, args) {
+                    Ok(value) => {
+                        let text = value.to_string();
+                        if text.len() > MAX_TOOL_OUTPUT {
+                            failed(FailKind::Invalid, "tool output too large")
+                        } else {
+                            store_output(
+                                f,
+                                subject,
+                                &ns,
+                                &text,
+                                format!("{name} ok"),
+                                Cost {
+                                    tool_calls: 1,
+                                    ..Cost::default()
+                                },
+                            )
+                        }
                     }
-                }
-                Err(_) => failed(FailKind::PolicyDenied, "tool denied or failed"),
+                    Err(_) => failed(FailKind::PolicyDenied, "tool denied or failed"),
+                },
             }
         }
         // Not wired in v1: the loop library is tested, the model-driven

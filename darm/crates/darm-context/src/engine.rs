@@ -88,7 +88,7 @@ fn fraction(hits: usize, total: usize) -> i64 {
     if total == 0 {
         return 0;
     }
-    i64::try_from(hits * 1000 / total).unwrap_or(0)
+    i64::try_from(hits.saturating_mul(1000) / total).unwrap_or(0)
 }
 
 fn time_component(row: &SegmentRow, p: &QueryProfile) -> i64 {
@@ -98,7 +98,9 @@ fn time_component(row: &SegmentRow, p: &QueryProfile) -> i64 {
         return 1000;
     }
     let off = u128::from(row.start_ms.saturating_sub(t.from_ms));
-    1 + i64::try_from(off * 999 / span).unwrap_or(0)
+    i64::try_from(off.saturating_mul(999) / span)
+        .unwrap_or(0)
+        .saturating_add(1)
 }
 
 fn affect_component(row: &SegmentRow, p: &QueryProfile) -> i64 {
@@ -137,7 +139,7 @@ fn keyword_component(row: &SegmentRow, kws: &[String]) -> i64 {
 }
 
 fn weighted(weight: u16, comp: i64) -> i64 {
-    i64::from(weight) * comp / 1000
+    i64::from(weight).saturating_mul(comp) / 1000
 }
 
 fn base_scores(state: &NsState, p: &QueryProfile) -> Result<BTreeMap<SegmentId, Acc>> {
@@ -273,6 +275,10 @@ impl ContextStore {
         pathways: Option<&dyn PathwaySource>,
         now_ms: u64,
     ) -> Result<QueryResult> {
+        // SECURITY: policy first, then validation, so an unauthorized caller
+        // learns nothing about the namespace from validation errors. The query
+        // only returns rows of `profile.ns`; pathway and vector hits that name
+        // segments of another namespace are dropped (`state.segments.get`).
         self.authorize(who, &profile.ns, Op::Read, 0, now_ms)?;
         if let Err(e) = profile.validate() {
             let _ = self.audit_event(

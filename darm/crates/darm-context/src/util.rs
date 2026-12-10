@@ -81,9 +81,9 @@ pub fn b64_encode(data: &[u8]) -> String {
 
 fn b64_val(c: u8) -> Option<u32> {
     match c {
-        b'A'..=b'Z' => Some(u32::from(c - b'A')),
-        b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
-        b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+        b'A'..=b'Z' => Some(u32::from(c.saturating_sub(b'A'))),
+        b'a'..=b'z' => Some(u32::from(c.saturating_sub(b'a')).saturating_add(26)),
+        b'0'..=b'9' => Some(u32::from(c.saturating_sub(b'0')).saturating_add(52)),
         b'+' => Some(62),
         b'/' => Some(63),
         _ => None,
@@ -169,7 +169,9 @@ pub fn open_log_append(path: &Path) -> Result<File> {
 /// caught); the store directory must not be writable by untrusted users.
 pub fn refuse_symlink(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(ContextError::Io("symbolic link refused".into())),
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(ContextError::Io("symbolic link refused".into()))
+        }
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(e)),

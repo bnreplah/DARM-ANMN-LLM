@@ -9,6 +9,7 @@ use darm_core::merkle::{self, Proof};
 use darm_core::{Hash32, NodeId, NodeIdentity, Signature};
 use serde::{Deserialize, Serialize};
 
+/// The state a namespace owner signs and anchors. `canonical` covers EVERY field (domain `ctx-head`), so a signature binds namespace, owner, epoch, all roots, counts, cortex checkpoint and time. Untrusted when received: call `SignedHead::verify` then `verify_head`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceHead {
     pub ns: NamespaceName,
@@ -54,6 +55,7 @@ impl NamespaceHead {
     }
 }
 
+/// A head plus the owner's signature over `head.canonical()`. A valid signature proves only that the owner said it; anchoring (`verify_head`) proves it was published and finalized.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedHead {
     pub head: NamespaceHead,
@@ -73,6 +75,9 @@ impl SignedHead {
     /// Verify the owner's signature over the canonical head bytes.
     /// Threat model: the whole struct is hostile; fails closed.
     pub fn verify(&self) -> Result<()> {
+        // SECURITY: the signature covers `canonical()`, which starts with the
+        // `ctx-head` domain and includes the namespace, owner and epoch, so a
+        // head cannot be replayed under another namespace, owner or epoch.
         self.head
             .owner
             .verify(&self.head.canonical(), &self.signature)
@@ -80,6 +85,7 @@ impl SignedHead {
     }
 }
 
+/// Inclusion proof of one catalog entry in a head's `blobs_root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobProof {
     pub entry: CatalogEntry,

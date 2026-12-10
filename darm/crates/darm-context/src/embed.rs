@@ -3,6 +3,7 @@
 use darm_vector::TextEmbedder;
 use std::sync::Arc;
 
+/// Adapter from a `darm_memory::Embedder`. The embedder is trusted code; its output is validated (finite, dimension) by `darm-vector` before use.
 pub struct MemoryEmbedder {
     inner: Arc<dyn darm_memory::Embedder>,
     id: String,

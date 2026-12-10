@@ -18,6 +18,7 @@ const HARD_BLOB: u64 = 16 * 1024 * 1024;
 const HARD_TOTAL: u64 = 64 * 1024 * 1024 * 1024;
 const HARD_TTL_MS: u64 = 366 * 24 * 3600 * 1000;
 
+/// Who is asking. Built by TRUSTED plugin code from an authenticated session, never from request content. `Agent` authority is the operator-attenuated lists it carries; no variant can name the reserved `_ctx` namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     Operator,
@@ -33,6 +34,7 @@ pub enum Principal {
     Peer(NodeId),
 }
 
+/// Operation classes checked by `ContextPolicy::check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Read,
@@ -69,6 +71,7 @@ impl Principal {
     }
 }
 
+/// Who may read a namespace besides its owners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Readers {
     Owners,
@@ -76,12 +79,14 @@ pub enum Readers {
     MeshMembers,
 }
 
+/// Whether a namespace leaves this node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Replication {
     LocalOnly,
     Mesh { factor: u8 },
 }
 
+/// Per-namespace policy. `deny_unknown_fields`; every number is bounded by `validate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamespacePolicy {
@@ -121,7 +126,7 @@ impl NamespacePolicy {
             return bad("owners count");
         }
         for (i, o) in self.owners.iter().enumerate() {
-            if self.owners.iter().skip(i + 1).any(|p| p == o) {
+            if self.owners.iter().skip(i.saturating_add(1)).any(|p| p == o) {
                 return bad("duplicate owner");
             }
         }
@@ -151,6 +156,7 @@ impl NamespacePolicy {
     }
 }
 
+/// The whole policy table; absent namespaces get `NamespacePolicy::closed_default` (fail closed).
 #[derive(Debug, Clone)]
 pub struct ContextPolicy {
     local: NodeId,
@@ -193,10 +199,12 @@ impl ContextPolicy {
         self.namespaces.keys().cloned().collect()
     }
 
+    /// The local node id.
     pub fn local(&self) -> &NodeId {
         &self.local
     }
 
+    /// Effective policy of `ns` (closed default when not listed).
     pub fn policy(&self, ns: &NamespaceName) -> NamespacePolicy {
         self.namespaces
             .get(ns)

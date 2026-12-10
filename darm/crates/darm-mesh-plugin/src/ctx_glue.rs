@@ -50,6 +50,11 @@ impl Fabric {
 /// Map a context error to a tool error. Caller mistakes become
 /// `invalid_params`; storage faults become `internal` with a fixed text so no
 /// path or key material can leak.
+///
+/// SECURITY: the `Display` of the remaining variants names only the caller's
+/// own input (a malformed reference) or a fixed code (`denied: Namespace`,
+/// `not found`); none carries a namespace other than the one asked about, a
+/// path or key material. Keep it that way when adding variants.
 pub fn ctx_err(error: ContextError) -> PluginError {
     match error {
         ContextError::Corrupt(_) | ContextError::Io(_) | ContextError::Unimplemented(_) => {
@@ -65,6 +70,9 @@ pub fn bad(message: impl Into<String>) -> PluginError {
 
 /// Parse a namespace argument. `_ctx` is reserved for anchors and is
 /// rejected here (and by `NamespaceName::parse` itself).
+///
+/// Threat model: `text` is hostile. The charset, length and the reserved
+/// name are checked; the error text is fixed and echoes nothing.
 pub fn parse_ns(text: &str) -> Result<NamespaceName, PluginError> {
     NamespaceName::parse(text)
         .map_err(|_| bad("namespace must be 1..=40 characters of [a-z0-9_.-] and not _ctx"))
@@ -95,7 +103,23 @@ fn peer_info(node: &DarmNode, peer: &str) -> PeerInfo {
 /// Handle one `darm.ctx.v1` message. Malformed or oversized bodies are
 /// dropped (decode bounds the size before parsing). Sync (and therefore the
 /// store) is touched only when replication is enabled.
+///
+/// Threat model: `body` is hostile and `source_peer` is the host-reported mesh
+/// peer id (the sender is only *proven* when a Noise session exists, see
+/// [`peer_info`]; `darm-context` treats unproven peers as untrusted for
+/// anchored data). Fails closed: with replication off nothing is parsed, so a
+/// peer cannot make a node spend CPU on messages it will never act on; the
+/// body is capped at 1 MiB and its JSON depth bounded before parsing; replies
+/// are bounded by the per-peer token bucket and credit window in `CtxSync`.
 pub fn handle_ctx_message(f: &Fabric, source_peer: &str, body: &[u8], now_ms: u64) -> Vec<CtxOut> {
+    // SECURITY: decide whether this node replicates at all BEFORE parsing a
+    // message of up to 1 MiB from an arbitrary peer.
+    let enabled = f
+        .with_ctx(|rt| Ok(rt.cfg.ctx && rt.sync_enabled()))
+        .unwrap_or(false);
+    if !enabled {
+        return Vec::new();
+    }
     let Ok(message) = CtxWire::decode(body) else {
         return Vec::new();
     };
@@ -114,6 +138,11 @@ pub fn handle_ctx_message(f: &Fabric, source_peer: &str, body: &[u8], now_ms: u6
 
 /// Periodic work: expire blobs, drive replication, anchor due namespaces.
 /// Returns channel messages and ledger gossip to send.
+///
+/// Threat model: no external input except the peer set learned from host
+/// events (capped at 256). Anchoring is limited to namespaces the policy lets
+/// the operator anchor, at most 1 per namespace per 60 s and 8 per minute
+/// (`AnchorLimiter`); failures are skipped, never retried in a loop.
 pub fn tick(f: &Fabric, now_ms: u64) -> (Vec<CtxOut>, Vec<Outbound>) {
     f.with_both(|node, rt| {
         if !rt.cfg.ctx {

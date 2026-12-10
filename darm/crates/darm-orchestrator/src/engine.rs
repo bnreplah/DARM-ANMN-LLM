@@ -213,6 +213,24 @@ enum Verdict {
     Approval(String),
 }
 
+/// The sans-IO orchestration engine.
+///
+/// Security contract (threat model: plans, sub-plans and effect results are
+/// hostile; the journal file is semi-trusted local state):
+/// - authority only narrows: operator grants, then the plan's grants, then a
+///   task's grants, then a sub-plan's, each checked by `Grants::attenuate`;
+/// - every effect passes the [`Policy`] before it is emitted, and an unknown
+///   tool is denied; there is no shell, filesystem, URL or network capability;
+/// - cost is reserved before an effect is emitted and every overrun is kept,
+///   so budgets fail closed; retries are capped at 5 attempts and never apply
+///   to denied, invalid or over-budget failures or to non-idempotent effects;
+/// - every state change is journaled first and applied by one deterministic
+///   function, so replay cannot reach a state live operation could not.
+///
+/// SECURITY: `runs` and each run's `tasks` are only ever appended to, except
+/// by `evict_finished`, which is called only where no index is held. Indexing
+/// by a position obtained from `run_index`/`task_index` inside one `&mut self`
+/// operation is therefore in range; none of these indices come from peers.
 pub struct Orchestrator {
     pub(crate) limits: OrchLimits,
     pub(crate) policy: Box<dyn Policy>,
@@ -270,6 +288,8 @@ impl Orchestrator {
         now_ms: u64,
     ) -> Result<RunId> {
         let label = owner_label(&owner)?;
+        // No run index is held yet, so retention may shift positions here.
+        self.evict_finished();
         let built = self.build_run(&label, &plan, nonce, now_ms)?;
         let id = built.id;
         if self.run_index(&id).is_some() {
@@ -294,6 +314,7 @@ impl Orchestrator {
 
     /// Due retries and newly ready tasks; bounded by limits.
     pub fn poll(&mut self, now_ms: u64) -> Vec<Effect> {
+        self.evict_finished();
         let mut effects = Vec::new();
         for ri in 0..self.runs.len() {
             if self.runs[ri].base == RunBase::Running {
@@ -811,6 +832,7 @@ impl Orchestrator {
                 return Err(error);
             }
         }
+        self.evict_finished();
         let mut interrupted = Vec::new();
         for (ri, r) in self.runs.iter().enumerate() {
             if r.base != RunBase::Running {

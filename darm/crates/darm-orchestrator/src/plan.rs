@@ -431,12 +431,13 @@ impl Plan {
         let mut longest = 0;
         for id in &order {
             let Some(task) = by_id.get(id) else { continue };
-            let d = 1 + task
+            let d = task
                 .deps
                 .iter()
                 .filter_map(|dep| depth.get(dep).copied())
                 .max()
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .saturating_add(1);
             depth.insert(&task.id, d);
             longest = longest.max(d);
         }

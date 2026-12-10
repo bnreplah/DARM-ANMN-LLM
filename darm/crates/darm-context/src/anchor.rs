@@ -8,6 +8,7 @@ use crate::policy::NamespacePolicy;
 use darm_core::{Hash32, NodeId};
 use darm_memory::{MemoryKind, MemoryRecord, Scope};
 
+/// Tag carried by every anchor memory.
 pub const ANCHOR_TAG: &str = "ctx-head";
 const ANCHOR_PREFIX: &str = "darm-ctx-head/1";
 
@@ -78,6 +79,7 @@ pub fn parse_anchor(content: &str) -> Option<(NamespaceName, u64, Hash32)> {
     Some((ns, epoch, Hash32::from_hex(head_s).ok()?))
 }
 
+/// What the ledger view says about an anchor memory. Produced by the `AnchorView` implementor, never by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnchoredHead {
     pub owner: NodeId,

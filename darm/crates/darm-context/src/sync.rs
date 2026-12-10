@@ -38,6 +38,7 @@ pub fn deny_wire_code(c: DenyCode) -> u8 {
 const CODE_NOT_FOUND: u8 = 9;
 const CODE_UNANCHORED: u8 = 10;
 
+/// Rate and window limits. Zero values make the engine refuse work rather than allow unbounded work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncConfig {
     pub replicas: u8,
@@ -59,6 +60,7 @@ impl Default for SyncConfig {
     }
 }
 
+/// Transport facts about a peer. `node` must be set only when proven (session or binding); everything else is advisory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerInfo {
     /// Mesh peer id (transport identity).
@@ -104,6 +106,7 @@ struct Fetch {
     requested: BTreeSet<u32>,
 }
 
+/// Sans-IO replication state. Bounded: <= 256 tracked peers, <= 64 heads, <= `max_pending_fetch` pending fetches. SECURITY: `PeerInfo.node` must be proven by the transport; an unproven peer is served only `MeshMembers` namespaces and is never credited as an author.
 #[derive(Debug)]
 pub struct CtxSync {
     cfg: SyncConfig,
@@ -142,6 +145,7 @@ fn deny(target: &str, code: u8) -> Vec<CtxOut> {
 }
 
 impl CtxSync {
+    /// New engine for `local`.
     pub fn new(cfg: SyncConfig, local: NodeId) -> Self {
         Self {
             cfg,
@@ -154,10 +158,12 @@ impl CtxSync {
         }
     }
 
+    /// Active configuration.
     pub fn config(&self) -> &SyncConfig {
         &self.cfg
     }
 
+    /// Local node id.
     pub fn local(&self) -> &NodeId {
         &self.local
     }
@@ -322,6 +328,10 @@ impl CtxSync {
         }
     }
 
+    // SECURITY: a gossiped head is only remembered after its signature, the
+    // namespace policy (mesh + listed owner) and the equivocation check pass;
+    // remembering a head is NOT trusting it: chunks still need `verify_head`
+    // against the ledger view and a blob proof.
     fn on_head(&mut self, store: &ContextStore, head: SignedHead) {
         if head.verify().is_err() {
             return;
@@ -795,7 +805,11 @@ impl CtxSync {
                 attempts: f.attempts,
             };
             let pick = peers
-                .get(usize::from(f.attempts) % peers.len().max(1))
+                .get(
+                    usize::from(f.attempts)
+                        .checked_rem(peers.len())
+                        .unwrap_or(0),
+                )
                 .map(|p| p.peer.clone());
             let Some(target) = pick else { continue };
             let missing = store.missing_chunks(&f.ns, &id);
@@ -847,6 +861,7 @@ impl CtxSync {
             .collect()
     }
 
+    /// State of the fetch for `id` (`Unknown` when none).
     pub fn fetch_state(&self, id: &ContextId) -> FetchState {
         self.fetches
             .get(id)

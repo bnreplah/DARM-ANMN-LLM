@@ -27,6 +27,9 @@ const DEFAULT_RESOLVE_BYTES: usize = 64 * 1024;
 const MAX_AUDIT: usize = 200;
 const MAX_OBSERVED_HITS: usize = 4;
 const CHUNK_BYTES: u64 = 16 * 1024;
+/// Most entries accepted in a list argument before the store validates them.
+const MAX_LIST_ARGS: usize = 64;
+const MAX_TEXT_FIELD: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +163,12 @@ fn operator() -> Principal {
 }
 
 /// `darm_context_put`.
+///
+/// Threat model: every field is hostile. The namespace must parse (never
+/// `_ctx`), exactly one content form is accepted, content is 1 byte to 16 MiB
+/// (base64 length checked before decoding), and the store enforces the
+/// namespace policy, quota and blob cap. Runs with the operator's authority:
+/// the three layers for agents are in `orch_ops::FabricTools::invoke`.
 pub fn put(
     rt: &mut CtxRuntime,
     node: &DarmNode,
@@ -297,6 +306,18 @@ pub fn ingest(
     now_ms: u64,
 ) -> Result<Value, PluginError> {
     let ns = parse_ns(&args.namespace)?;
+    // Bound the work before the store validates in depth (the store enforces
+    // the exact per-field limits; these only stop oversized requests early).
+    if args.text.len() > MAX_CONTENT_BYTES
+        || args.participants.len() > MAX_LIST_ARGS
+        || args.concepts.len() > MAX_LIST_ARGS
+        || args
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.len() > MAX_TEXT_FIELD)
+    {
+        return Err(bad("ingest arguments are too large"));
+    }
     let affect = match (args.valence_milli, args.activation_milli) {
         (Some(valence_milli), Some(activation_milli)) => Some(Affect {
             valence_milli,
@@ -412,6 +433,10 @@ pub fn query(rt: &mut CtxRuntime, args: QueryArgs, now_ms: u64) -> Result<Value,
 }
 
 /// `darm_context_audit`.
+///
+/// SECURITY: the audit log spans every namespace, so this tool takes no
+/// namespace and is operator-only. It is deliberately NOT in the orchestrator
+/// tool registry (`FabricTools`), so an agent can never read it.
 pub fn audit(rt: &CtxRuntime, args: AuditArgs) -> Result<Value, PluginError> {
     let limit = args.limit.unwrap_or(50).clamp(1, MAX_AUDIT);
     let events = rt.store.audit_tail(limit);

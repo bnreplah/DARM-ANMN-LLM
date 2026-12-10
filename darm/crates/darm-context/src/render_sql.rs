@@ -10,7 +10,7 @@ const MAX_ITEMS: usize = 64;
 /// One escaped string literal: `'` doubled, `\` doubled, control characters
 /// as `\xNN`, capped at 200 characters.
 pub fn literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len().min(MAX_LITERAL_CHARS) + 2);
+    let mut out = String::with_capacity(s.len().min(MAX_LITERAL_CHARS).saturating_add(2));
     out.push('\'');
     for c in s.chars().take(MAX_LITERAL_CHARS) {
         match c {

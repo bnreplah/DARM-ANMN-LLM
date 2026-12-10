@@ -12,6 +12,7 @@ pub const HARD_MAX_REFS: usize = 64;
 const MAX_MISSING_LISTED: usize = 64;
 const FENCE: &str = "darm_context";
 
+/// Per-turn expansion options. `namespaces` is the caller's already-authorized candidate list (at most 8 are tried); the policy is still checked for every resolve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpandOptions {
     pub namespaces: Vec<NamespaceName>,
@@ -23,6 +24,7 @@ pub struct ExpandOptions {
     pub require_all: bool,
 }
 
+/// Outcome counters of one expansion. Contains ids only, never content.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExpandReport {
     pub found: usize,

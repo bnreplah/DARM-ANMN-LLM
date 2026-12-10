@@ -10,6 +10,7 @@ use std::str::FromStr;
 pub const REF_PREFIX: &str = "darm://ctx/";
 pub const MAX_REF_CHARS: usize = 128;
 
+/// Blob id (`ctx-blob` hash). A hash is a name, never a capability: every read still goes through the namespace policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ContextId(pub Hash32);
 
@@ -19,6 +20,7 @@ impl fmt::Display for ContextId {
     }
 }
 
+/// Sub-range of a blob; validated by the parser and `is_valid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefRange {
     /// Half-open byte range.
@@ -34,6 +36,7 @@ pub enum RefRange {
     Chunk(u32),
 }
 
+/// A reference to a blob or a range of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextRef {
     pub id: ContextId,
@@ -192,14 +195,14 @@ pub fn find_refs(text: &str, max: usize) -> Vec<(std::ops::Range<usize>, Context
         let Some(rel) = text.get(from..).and_then(|t| t.find(REF_PREFIX)) else {
             break;
         };
-        let start = from + rel;
-        let after = start + REF_PREFIX.len();
+        let start = from.saturating_add(rel);
+        let after = start.saturating_add(REF_PREFIX.len());
         let run = text
             .as_bytes()
             .get(after..)
             .map_or(0, |b| b.iter().take_while(|&&c| is_ref_char(c)).count());
-        let end = after + run;
-        from = end.max(start + 1);
+        let end = after.saturating_add(run);
+        from = end.max(start.saturating_add(1));
         let Some(candidate) = text.get(start..end) else {
             continue;
         };

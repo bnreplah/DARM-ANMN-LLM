@@ -29,7 +29,7 @@ fn depth_within(bytes: &[u8], limit: usize) -> bool {
         match byte {
             b'"' => in_string = true,
             b'{' | b'[' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 if depth > limit {
                     return false;
                 }
@@ -71,10 +71,10 @@ pub fn value_within_depth(value: &serde_json::Value, limit: usize) -> bool {
         }
         match current {
             serde_json::Value::Array(items) => {
-                stack.extend(items.iter().map(|item| (item, depth + 1)));
+                stack.extend(items.iter().map(|item| (item, depth.saturating_add(1))));
             }
             serde_json::Value::Object(map) => {
-                stack.extend(map.values().map(|item| (item, depth + 1)));
+                stack.extend(map.values().map(|item| (item, depth.saturating_add(1))));
             }
             _ => {}
         }

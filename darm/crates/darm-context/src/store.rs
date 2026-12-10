@@ -27,6 +27,7 @@ pub const MAX_NAMESPACES: usize = 1024;
 pub const MAX_PARTIALS: usize = 64;
 pub const MAX_PARTIAL_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Resource ceilings for one store. Every value is clamped to [`ContextLimits::HARD`] by `clamped` (called in `open`), so a config typo cannot lift a bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextLimits {
     pub max_blob_bytes: u64,
@@ -74,6 +75,7 @@ impl ContextLimits {
     }
 }
 
+/// Caller-supplied metadata for `put`. Untrusted: `media` and `name` are validated by `CatalogEntry::validate`, the TTL is clamped to the namespace policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobMeta {
     pub media: String,
@@ -81,12 +83,14 @@ pub struct BlobMeta {
     pub ttl_ms: Option<u64>,
 }
 
+/// Where a blob came from. `Peer(id)` is attribution, not proof: only `anchored == true` entries are covered by a verified head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     Local,
     Peer(NodeId),
 }
 
+/// Catalog entry of one blob. Every field is hashed into `digest`, which is the leaf of the signed `blobs_root`. Peer-supplied entries are untrusted until `validate` and, for anchored namespaces, a blob proof.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogEntry {
     pub id: ContextId,
@@ -138,6 +142,7 @@ impl CatalogEntry {
     }
 }
 
+/// Result of a local `resolve`: bytes already re-hashed against the blob id. `anchored` says whether a verified head covers the entry; `origin` is attribution only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub bytes: Vec<u8>,
@@ -154,6 +159,7 @@ pub struct SweepReport {
     pub freed_bytes: u64,
 }
 
+/// Counters for monitoring. No secrets, no content.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContextStats {
     pub blobs: u64,
@@ -163,6 +169,7 @@ pub struct ContextStats {
     pub pending_fetch: usize,
 }
 
+/// One search hit; `passage` is plain text, at most 1 KiB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtxHit {
     pub reference: ContextRef,
@@ -483,18 +490,22 @@ impl ContextStore {
         )
     }
 
+    /// Active (clamped) limits.
     pub fn limits(&self) -> &ContextLimits {
         &self.limits
     }
 
+    /// This node's id (public).
     pub fn node(&self) -> &NodeId {
         &self.node
     }
 
+    /// Store directory, `None` for an in-memory store.
     pub fn dir(&self) -> Option<&PathBuf> {
         self.dir.as_ref()
     }
 
+    /// The namespace policy this store enforces. Read-only.
     pub fn policy(&self) -> &ContextPolicy {
         &self.policy
     }
@@ -516,10 +527,12 @@ impl ContextStore {
             .map_or_else(|| NsState::default().catalog_root(), NsState::catalog_root)
     }
 
+    /// Catalog row by id. NO policy check: the caller must have authorized `Read` on `ns` (the query path does).
     pub fn segment(&self, ns: &NamespaceName, id: &SegmentId) -> Option<&SegmentRow> {
         self.nss.get(ns)?.segments.get(id)
     }
 
+    /// Number of catalog rows in `ns` (no policy check; a count only).
     pub fn segment_count(&self, ns: &NamespaceName) -> usize {
         self.nss.get(ns).map_or(0, |s| s.segments.len())
     }
@@ -543,10 +556,12 @@ impl ContextStore {
         self.audit.tail(n).to_vec()
     }
 
+    /// Current audit chain head (a public hash).
     pub fn audit_head(&self) -> Hash32 {
         self.audit.head()
     }
 
+    /// Number of audit events.
     pub fn audit_len(&self) -> u64 {
         self.audit.len()
     }
@@ -714,6 +729,10 @@ impl ContextStore {
         let Some(bytes) = self.blobs.read(&r.id, rec.entry.len)? else {
             return Err(ContextError::Missing(r.id));
         };
+        // SECURITY: the whole blob is re-hashed on EVERY resolve (disk is not
+        // trusted, and a range read must not skip verification). Cost is
+        // bounded by `max_blob_bytes`; callers that expose resolve to many
+        // principals should rate-limit it.
         let check = blob::chunk(&bytes, MAX_CHUNKS)
             .map_err(|_| ContextError::Verification("blob chunks"))?;
         if check.id != r.id || check.len != rec.entry.len {
@@ -730,10 +749,12 @@ impl ContextStore {
         })
     }
 
+    /// True when `ns` lists `id`. NO policy check: do not expose this to a principal that cannot read `ns` (existence oracle).
     pub fn contains(&self, ns: &NamespaceName, id: &ContextId) -> bool {
         self.nss.get(ns).is_some_and(|s| s.entries.contains_key(id))
     }
 
+    /// Catalog entry of `id` in `ns`. NO policy check (see `contains`).
     pub fn entry(&self, ns: &NamespaceName, id: &ContextId) -> Option<&CatalogEntry> {
         self.nss.get(ns)?.entries.get(id).map(|r| &r.entry)
     }
@@ -824,6 +845,7 @@ impl ContextStore {
             .collect())
     }
 
+    /// Remove an entry and the rows derived from it; delete the blob when no namespace references it. Needs `Delete`; the denial or success is audited. Fails closed before any change when the audit log is full.
     pub fn forget(
         &mut self,
         who: &Principal,
@@ -857,7 +879,7 @@ impl ContextStore {
         }
         for (ns, id) in doomed {
             if self.sweep_one(&ns, &id, &mut report) {
-                report.expired += 1;
+                report.expired = report.expired.saturating_add(1);
             }
         }
         while self.total_bytes > self.limits.max_total_bytes {
@@ -872,7 +894,7 @@ impl ContextStore {
                 .min();
             let Some((_, id, ns)) = oldest else { break };
             if self.sweep_one(&ns, &id, &mut report) {
-                report.evicted += 1;
+                report.evicted = report.evicted.saturating_add(1);
             } else {
                 break;
             }
@@ -923,6 +945,7 @@ impl ContextStore {
         ))
     }
 
+    /// Read access to the vector database. NO policy check: a holder can read every namespace's collections; callers must scope to the principal's namespaces.
     pub fn vectors(&self) -> &darm_vector::VectorDb {
         &self.vectors
     }
@@ -937,6 +960,7 @@ impl ContextStore {
         Ok(&mut self.vectors)
     }
 
+    /// Aggregate counters only (no ids, no content).
     pub fn stats(&self) -> ContextStats {
         ContextStats {
             blobs: self.refs.len() as u64,
@@ -947,6 +971,7 @@ impl ContextStore {
         }
     }
 
+    /// Chunk indexes still needed for a partially received blob (<= `MAX_CHUNKS`), or `[0]` when nothing was received yet. Empty when the blob is complete.
     pub fn missing_chunks(&self, ns: &NamespaceName, id: &ContextId) -> Vec<u32> {
         if self.contains(ns, id) {
             return Vec::new();
@@ -1083,6 +1108,7 @@ impl ContextStore {
             .collect()
     }
 
+    /// Up to `limit` ids whose first byte is `bucket`. No policy check; `CtxSync` checks `Op::Serve` first.
     pub fn ids_in_bucket(&self, ns: &NamespaceName, bucket: u8, limit: usize) -> Vec<ContextId> {
         let Some(state) = self.nss.get(ns) else {
             return Vec::new();
@@ -1102,7 +1128,7 @@ fn line_span(bytes: &[u8], start: u32, end: u32) -> Option<(usize, usize)> {
     let mut s = None;
     let mut e = bytes.len();
     for (i, line) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
-        let n = u32::try_from(i + 1).ok()?;
+        let n = u32::try_from(i.saturating_add(1)).ok()?;
         if n == start {
             s = Some(offset);
         }

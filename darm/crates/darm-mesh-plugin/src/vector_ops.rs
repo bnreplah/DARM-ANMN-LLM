@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use std::str::FromStr;
 
 const MAX_JSON_BYTES: usize = 256 * 1024;
+/// Most spaces embedded from text in one upsert.
+const MAX_TEXT_SPACES: usize = 16;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -137,6 +139,9 @@ pub fn create(rt: &mut CtxRuntime, args: CreateArgs) -> Result<Value, PluginErro
 
 pub fn upsert(rt: &mut CtxRuntime, args: UpsertArgs) -> Result<Value, PluginError> {
     let (path, ns) = path_and_ns(&args.collection)?;
+    if args.text.len() > MAX_TEXT_SPACES {
+        return Err(bad("too many text spaces"));
+    }
     let mut vectors = match &args.vectors {
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return Err(bad("vectors must be an object")),

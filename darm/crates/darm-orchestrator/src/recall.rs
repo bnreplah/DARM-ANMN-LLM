@@ -169,7 +169,7 @@ impl RecallLoop {
                 exhausted: true,
             };
         }
-        self.iteration += 1;
+        self.iteration = self.iteration.saturating_add(1);
         self.phase = Phase::AwaitProfile;
         self.formulate(Some(reason))
     }

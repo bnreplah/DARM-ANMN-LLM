@@ -42,7 +42,14 @@ fn ns_pattern_ok(ns: &str) -> bool {
         return false;
     }
     match ns.strip_suffix(".*") {
-        Some(base) => ns_chars_ok(base) && !base.ends_with('.'),
+        // SECURITY: `_ctx.*` would name children of the reserved anchor
+        // namespace, so any base that is or starts with `_ctx` is refused.
+        Some(base) => {
+            ns_chars_ok(base)
+                && !base.ends_with('.')
+                && base != "_ctx"
+                && !base.starts_with("_ctx.")
+        }
         None => ns_chars_ok(ns),
     }
 }
@@ -100,10 +107,17 @@ fn ns_covers(granted: &str, wanted: &str) -> bool {
 }
 
 /// Concrete namespace `ns` matches pattern `granted`.
+///
+/// SECURITY: `ns` often comes straight from tool arguments, so it is checked
+/// against the namespace alphabet and the reserved `_ctx` namespace here too
+/// (defence in depth; the store validates again). Anything odd matches nothing.
 fn ns_matches(granted: &str, ns: &str) -> bool {
+    if ns.len() > MAX_NS_PATTERN || ns == "_ctx" || ns.starts_with("_ctx.") || !ns_chars_ok(ns) {
+        return false;
+    }
     match granted.strip_suffix(".*") {
         Some(base) => {
-            ns.len() > base.len() + 1
+            ns.len() > base.len().saturating_add(1)
                 && ns.starts_with(base)
                 && ns.as_bytes().get(base.len()) == Some(&b'.')
         }
@@ -247,6 +261,22 @@ const EFFECT_TOOLS: [&str; 10] = [
     "darm_vector_commit",
     "darm_compute_plan",
 ];
+
+/// Effect tools that are safe to run twice (content-addressed or keyed
+/// replace/remove). Only these may be retried or re-run after a restart,
+/// whatever a plan claims; every other effect tool runs at most once.
+const REPEATABLE_EFFECT_TOOLS: [&str; 4] = [
+    "darm_context_put",
+    "darm_context_forget",
+    "darm_vector_upsert",
+    "darm_vector_remove",
+];
+
+/// Whether a plan's `idempotent: true` claim is believed for `name`: true
+/// for known read-only tools and the repeatable effect tools above.
+pub fn tool_may_repeat(name: &str) -> bool {
+    READ_TOOLS.contains(&name) || REPEATABLE_EFFECT_TOOLS.contains(&name)
+}
 
 /// Conservative: unknown tools denied, side-effecting tools need approval.
 #[derive(Debug, Clone)]

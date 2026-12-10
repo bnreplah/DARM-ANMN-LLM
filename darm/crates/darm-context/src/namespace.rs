@@ -9,6 +9,7 @@ pub struct NamespaceName(String);
 impl NamespaceName {
     pub const MAX_BYTES: usize = 40;
 
+    /// Strict parse; the reserved name `_ctx` is refused so no principal can name the anchor namespace.
     pub fn parse(s: &str) -> Result<Self> {
         let ok = !s.is_empty()
             && s.len() <= Self::MAX_BYTES
@@ -23,6 +24,7 @@ impl NamespaceName {
         }
     }
 
+    /// The validated name.
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -27,6 +27,7 @@ const MAX_CORTEXES: usize = 64;
 /// Most mesh peers remembered for replication.
 const MAX_PEERS: usize = 256;
 const MAX_GRANTS_FILE_BYTES: usize = 64 * 1024;
+const MAX_POLICY_FILE_BYTES: usize = 1024 * 1024;
 const EMBED_DIMS: usize = 256;
 
 /// Lock the shared runtime; a poisoned lock is reported, not unwrapped.
@@ -164,12 +165,30 @@ fn dir_private(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Read a small operator-supplied file, never more than `max` bytes.
+///
+/// SECURITY: the path comes from the environment (operator-trusted), but a
+/// FIFO, `/dev/zero` or a huge file must not hang or exhaust memory at
+/// startup: reading stops at `max + 1` bytes and anything longer is refused.
+fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, ()> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|_| ())?;
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() > max {
+        Err(())
+    } else {
+        Ok(bytes)
+    }
+}
+
 /// The operator grants of orchestrated runs: the file if configured, else
 /// conservative defaults (orchestrator namespaces, read-only tools, any model).
 pub fn operator_grants(cfg: &FabricConfig) -> Result<Grants, String> {
     if let Some(path) = &cfg.orch_grants_file {
-        let bytes =
-            std::fs::read(path).map_err(|_| "DARM_ORCH_GRANTS_FILE is unreadable".to_string())?;
+        let bytes = read_capped(path, MAX_GRANTS_FILE_BYTES)
+            .map_err(|_| "DARM_ORCH_GRANTS_FILE is unreadable or too large".to_string())?;
         let caps: Vec<Capability> = darm_orchestrator::parse_bounded(&bytes, MAX_GRANTS_FILE_BYTES)
             .map_err(|_| "DARM_ORCH_GRANTS_FILE must be a JSON list of capabilities".to_string())?;
         let grants = Grants::new(caps.clone());
@@ -202,15 +221,22 @@ pub fn operator_grants(cfg: &FabricConfig) -> Result<Grants, String> {
     Ok(Grants::new(caps))
 }
 
+/// The one policy used both by the orchestrator (layer 1) and by the tool
+/// registry's re-check (layer 2), so the two can never disagree.
+pub fn orch_policy(cfg: &FabricConfig) -> DefaultPolicy {
+    let mut policy = DefaultPolicy::conservative();
+    policy
+        .approval_tools
+        .extend(cfg.orch_tools_approval.iter().cloned());
+    policy
+}
+
 fn build_orchestrator(
     cfg: &FabricConfig,
     dir: Option<&Path>,
     now_ms: u64,
 ) -> Result<Orchestrator, String> {
-    let mut policy = DefaultPolicy::conservative();
-    policy
-        .approval_tools
-        .extend(cfg.orch_tools_approval.iter().cloned());
+    let policy = orch_policy(cfg);
     let limits = OrchLimits {
         max_runs_active: cfg.orch_max_runs,
         max_inflight_per_run: cfg.orch_concurrency,
@@ -246,8 +272,8 @@ impl CtxRuntime {
         }
         let policy = match &cfg.ctx_policy_file {
             Some(path) => {
-                let bytes = std::fs::read(path)
-                    .map_err(|_| "DARM_CTX_POLICY_FILE is unreadable".to_string())?;
+                let bytes = read_capped(path, MAX_POLICY_FILE_BYTES)
+                    .map_err(|_| "DARM_CTX_POLICY_FILE is unreadable or too large".to_string())?;
                 ContextPolicy::from_json(&bytes, local)
                     .map_err(|_| "DARM_CTX_POLICY_FILE is invalid".to_string())?
             }

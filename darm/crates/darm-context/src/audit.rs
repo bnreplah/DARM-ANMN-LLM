@@ -372,11 +372,13 @@ mod tests {
     #[test]
     fn deny_budget_keeps_room_for_real_events() {
         let mut l = AuditLog::default();
-        let deny = |l: &AuditLog| {
-            l.next_event(0, "api".into(), AuditKind::Deny { op: "x".into() })
-        };
+        let deny = |l: &AuditLog| l.next_event(0, "api".into(), AuditKind::Deny { op: "x".into() });
         let other = |l: &AuditLog| {
-            l.next_event(0, "operator".into(), AuditKind::Resolve { id: Hash32::ZERO })
+            l.next_event(
+                0,
+                "operator".into(),
+                AuditKind::Resolve { id: Hash32::ZERO },
+            )
         };
         // Fill to the deny budget with events cheaply (bypass persistence).
         let fill = MAX_AUDIT_EVENTS - AUDIT_DENY_RESERVE;

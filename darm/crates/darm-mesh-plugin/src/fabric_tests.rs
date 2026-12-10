@@ -831,3 +831,445 @@ fn cortex_status_and_learning_through_queries() {
     assert_eq!(status["namespaces"][0]["namespace"], "notes");
     assert_eq!(status["persisted"], false);
 }
+
+// ---- review R3: every tool, hostile namespaces and sizes -----------------
+
+/// Names that no tool may accept: the reserved namespace and malformed text.
+/// (The operator MAY use any well-formed namespace, `ghost` included: closed
+/// by default binds API callers and agents, which the next test covers.)
+const HOSTILE_NS: [&str; 5] = ["_ctx", "_CTX", "a/b", "notes ", "x\ny"];
+
+/// Names of other namespaces and local paths an error must never contain.
+fn leaks(message: &str) -> bool {
+    [
+        "secret",
+        "shared",
+        "orch.fixed",
+        "/tmp",
+        "/home",
+        "policy.json",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
+#[test]
+fn all_namespace_tools_refuse_hostile_namespaces_without_leaking() {
+    use crate::vector_ops::{CommitArgs, CreateArgs, RemoveArgs, SearchArgs, UpsertArgs};
+    let r = rig(&[], &[], &[], None);
+    let f = &r.fabric;
+    let id = "ab".repeat(32);
+    let reference = format!("darm://ctx/{id}");
+    let mut errors: Vec<(String, String)> = Vec::new();
+    let mut note = |tool: &str, result: Result<serde_json::Value, mesh_llm_plugin::PluginError>| {
+        match result {
+            Ok(value) => panic!("{tool} accepted a hostile namespace: {value}"),
+            Err(error) => errors.push((tool.to_string(), error.to_string())),
+        }
+    };
+    for ns in HOSTILE_NS {
+        note(
+            "put",
+            f.with_both(|n, rt| {
+                ctx_ops::put(
+                    rt,
+                    n,
+                    PutArgs {
+                        namespace: ns.into(),
+                        content: Some("x".into()),
+                        content_b64: None,
+                        media: None,
+                        name: None,
+                        ttl_s: None,
+                    },
+                    NOW,
+                )
+            }),
+        );
+        note(
+            "resolve",
+            f.with_ctx(|rt| {
+                ctx_ops::resolve(
+                    rt,
+                    ResolveArgs {
+                        reference: reference.clone(),
+                        namespace: ns.into(),
+                        max_bytes: None,
+                    },
+                    NOW,
+                )
+            }),
+        );
+        note(
+            "list",
+            f.with_ctx(|rt| {
+                ctx_ops::list(
+                    rt,
+                    ListArgs {
+                        namespace: ns.into(),
+                        after: None,
+                        limit: None,
+                    },
+                )
+            }),
+        );
+        note(
+            "forget",
+            f.with_ctx(|rt| {
+                ctx_ops::forget(
+                    rt,
+                    ctx_ops::ForgetArgs {
+                        namespace: ns.into(),
+                        reference: reference.clone(),
+                    },
+                    NOW,
+                )
+            }),
+        );
+        note(
+            "ingest",
+            f.with_both(|n, rt| {
+                ctx_ops::ingest(
+                    rt,
+                    n,
+                    IngestArgs {
+                        namespace: ns.into(),
+                        text: "x".into(),
+                        start_ms: None,
+                        participants: vec![],
+                        summary: None,
+                        concepts: vec![],
+                        valence_milli: None,
+                        activation_milli: None,
+                    },
+                    NOW,
+                )
+            }),
+        );
+        let mut profile: Value = serde_json::from_str(PROFILE).unwrap();
+        profile["ns"] = json!(ns);
+        note(
+            "query",
+            f.with_ctx(|rt| ctx_ops::query(rt, QueryArgs { profile }, NOW)),
+        );
+        note(
+            "anchor",
+            crate::ctx_glue::parse_ns(ns).and_then(|parsed| {
+                f.with_both(|n, rt| {
+                    ctx_ops::anchor_namespace(n, rt, &parsed, NOW).map(|_| json!(null))
+                })
+            }),
+        );
+        let collection = format!("{ns}/c");
+        note(
+            "vector_create",
+            f.with_ctx(|rt| {
+                crate::vector_ops::create(
+                    rt,
+                    CreateArgs {
+                        collection: collection.clone(),
+                        spec: None,
+                    },
+                )
+            }),
+        );
+        note(
+            "vector_upsert",
+            f.with_ctx(|rt| {
+                crate::vector_ops::upsert(
+                    rt,
+                    UpsertArgs {
+                        collection: collection.clone(),
+                        key: "k".into(),
+                        payload_ref: None,
+                        attrs: BTreeMap::new(),
+                        vectors: None,
+                        text: BTreeMap::new(),
+                    },
+                )
+            }),
+        );
+        note(
+            "vector_search",
+            f.with_ctx(|rt| {
+                crate::vector_ops::search(
+                    rt,
+                    SearchArgs {
+                        collection: collection.clone(),
+                        text: "x".into(),
+                        space: "text".into(),
+                        k: None,
+                        coarse_dim: None,
+                    },
+                )
+            }),
+        );
+        note(
+            "vector_remove",
+            f.with_ctx(|rt| {
+                crate::vector_ops::remove(
+                    rt,
+                    RemoveArgs {
+                        collection: collection.clone(),
+                        key: "k".into(),
+                    },
+                )
+            }),
+        );
+        note(
+            "vector_commit",
+            f.with_ctx(|rt| {
+                crate::vector_ops::commit(
+                    rt,
+                    &CommitArgs {
+                        collection: collection.clone(),
+                        anchor: false,
+                    },
+                )
+                .map(|(v, _)| v)
+            }),
+        );
+        // Orchestrator: the run namespace and per-task namespaces.
+        let plan = json!({"name": "p", "tasks": [{"id": "a", "kind": {"kind": "approval", "message": "m"}}]});
+        note(
+            "orch_run_namespace",
+            f.with_ctx(|rt| {
+                orch_ops::submit(
+                    rt,
+                    orch_ops::RunArgs {
+                        plan: plan.clone(),
+                        wait_ms: None,
+                        namespace: Some(ns.into()),
+                    },
+                    NOW,
+                )
+                .map(|run| json!(run.0.to_hex()))
+            }),
+        );
+    }
+    // Neither the rejections nor the messages may name other namespaces or paths.
+    for (tool, message) in &errors {
+        assert!(!leaks(message), "{tool} leaked: {message}");
+    }
+    assert!(errors.len() >= HOSTILE_NS.len() * 12);
+}
+
+#[test]
+fn tools_without_a_namespace_bound_their_inputs() {
+    let r = rig(&[], &[], &[], None);
+    let f = &r.fabric;
+    // Oversized content and base64 are refused before any decoding work.
+    let huge = "a".repeat(16 * 1024 * 1024 + 1);
+    let res = f.with_both(|n, rt| {
+        ctx_ops::put(
+            rt,
+            n,
+            PutArgs {
+                namespace: "notes".into(),
+                content: Some(huge.clone()),
+                content_b64: None,
+                media: None,
+                name: None,
+                ttl_s: None,
+            },
+            NOW,
+        )
+    });
+    assert!(res.is_err());
+    let res = f.with_both(|n, rt| {
+        ctx_ops::put(
+            rt,
+            n,
+            PutArgs {
+                namespace: "notes".into(),
+                content: None,
+                content_b64: Some(huge.clone()),
+                media: None,
+                name: None,
+                ttl_s: None,
+            },
+            NOW,
+        )
+    });
+    assert!(res.is_err());
+    // Ingest lists and text are bounded.
+    let res = f.with_both(|n, rt| {
+        ctx_ops::ingest(
+            rt,
+            n,
+            IngestArgs {
+                namespace: "notes".into(),
+                text: "x".into(),
+                start_ms: None,
+                participants: vec!["p".into(); 65],
+                summary: None,
+                concepts: vec![],
+                valence_milli: None,
+                activation_milli: None,
+            },
+            NOW,
+        )
+    });
+    assert!(res.is_err());
+    // Audit and list limits clamp instead of allocating what the caller asks.
+    let audit = f
+        .with_ctx(|rt| {
+            ctx_ops::audit(
+                rt,
+                AuditArgs {
+                    limit: Some(usize::MAX),
+                },
+            )
+        })
+        .unwrap();
+    assert!(audit["events"].as_array().unwrap().len() <= 200);
+    // A hundred-deep profile is rejected before execution.
+    let mut deep = json!(1);
+    for _ in 0..100 {
+        deep = json!([deep]);
+    }
+    assert!(
+        f.with_ctx(|rt| ctx_ops::query(
+            rt,
+            QueryArgs {
+                profile: json!({"ns": "notes", "keywords": deep})
+            },
+            NOW
+        ))
+        .is_err()
+    );
+    // Orchestrator ids are strict hex / task ids; unknown runs are errors.
+    let status = f.with_ctx(|rt| {
+        orch_ops::status_json(rt, &darm_orchestrator::RunId(darm_core::Hash32::ZERO))
+    });
+    assert!(status.is_err());
+    let oversized = json!({"name": "p", "tasks": [], "pad": "x".repeat(600 * 1024)});
+    assert!(
+        f.with_ctx(|rt| orch_ops::submit(
+            rt,
+            orch_ops::RunArgs {
+                plan: oversized,
+                wait_ms: None,
+                namespace: None
+            },
+            NOW
+        ))
+        .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_under_reports_usage_is_still_charged() {
+    let r = rig(&[], &[], &[], None);
+    let f = &r.fabric;
+    let template = put_in(f, "orch.fixed", &"word ".repeat(2_000));
+    let plan = json!({
+        "name": "meter", "namespace": "orch.fixed",
+        "tasks": [{"id": "ask", "kind": {"kind": "llm", "prompt": {"template": template}, "route": {"model_prefs": ["fake"]}, "max_output_tokens": 64}}]
+    });
+    let run = run_plan(f, plan);
+    let mut infer = |_req: HostInferenceRequest| async move {
+        Ok(HostInferenceResponse {
+            status_code: 200,
+            body: json!({"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}),
+            served_by: None,
+        })
+    };
+    orch_ops::drive(f, &mut infer, 8).await;
+    let status = f.with_ctx(|rt| orch_ops::status_json(rt, &run)).unwrap();
+    assert!(
+        status["usage"]["prompt_tokens"].as_u64().unwrap() >= 2_000,
+        "{status}"
+    );
+}
+
+/// An agent holding `orch.*` only: every registry tool refuses every other
+/// namespace (including `_ctx` spellings), whatever the arguments say.
+#[test]
+fn agent_tool_calls_are_confined_to_their_grants_for_every_registry_tool() {
+    use darm_orchestrator::{
+        Capability, DefaultPolicy, Grants, RunId, Subject, TaskId, ToolRegistry,
+    };
+    let r = rig(&[], &[], &[], None);
+    let tools = orch_ops::FabricTools {
+        fabric: r.fabric.clone(),
+    };
+    let tool_names = [
+        "darm_context_resolve",
+        "darm_context_query",
+        "darm_context_list",
+        "darm_context_put",
+        "darm_context_ingest",
+        "darm_vector_search",
+        "darm_vector_upsert",
+        "darm_memory_search",
+    ];
+    let mut caps = vec![
+        Capability::ReadNs {
+            ns: "orch.*".into(),
+        },
+        Capability::WriteNs {
+            ns: "orch.*".into(),
+        },
+    ];
+    caps.extend(tool_names.iter().map(|n| Capability::Tool {
+        name: (*n).to_string(),
+    }));
+    let subject = Subject {
+        run: RunId(darm_core::Hash32::ZERO),
+        task: TaskId::parse("t").unwrap(),
+        grants: Grants::new(caps),
+    };
+    let policy = DefaultPolicy::conservative();
+    let id = "ab".repeat(32);
+    for ns in [
+        "_ctx",
+        "_ctx.x",
+        "ghost",
+        "secret",
+        "notes",
+        "orch",
+        "ORCH.x",
+        "orch.x\u{0}",
+    ] {
+        let args = |name: &str| match name {
+            "darm_context_query" => {
+                let mut p: Value = serde_json::from_str(PROFILE).unwrap();
+                p["ns"] = json!(ns);
+                json!({"profile": p})
+            }
+            "darm_vector_search" => {
+                json!({"collection": format!("{ns}/c"), "text": "x", "space": "text"})
+            }
+            "darm_vector_upsert" => json!({"collection": format!("{ns}/c"), "key": "k"}),
+            "darm_context_resolve" => json!({"namespace": ns, "ref": format!("darm://ctx/{id}")}),
+            "darm_context_put" => json!({"namespace": ns, "content": "x"}),
+            "darm_context_ingest" => json!({"namespace": ns, "text": "x"}),
+            _ => json!({"namespace": ns, "query": "x"}),
+        };
+        for name in tool_names {
+            let result = tools.invoke(&subject, &policy, name, &args(name));
+            let error = result.expect_err(&format!("{name} on {ns:?} must be refused"));
+            assert!(!leaks(&error.to_string()), "{name}: {error}");
+        }
+    }
+    // Missing namespace arguments are refused too (no default namespace).
+    for name in tool_names {
+        if name != "darm_memory_search" {
+            assert!(tools.invoke(&subject, &policy, name, &json!({})).is_err());
+        }
+    }
+    // Tools outside the registry are unknown, even when granted.
+    for name in [
+        "darm_context_forget",
+        "darm_context_anchor",
+        "darm_context_audit",
+        "shell_exec",
+    ] {
+        assert!(
+            tools
+                .invoke(&subject, &policy, name, &json!({"namespace": "orch.x"}))
+                .is_err()
+        );
+    }
+}

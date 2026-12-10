@@ -135,7 +135,7 @@ pub(crate) fn owner_label(owner: &Principal) -> Result<String> {
 }
 
 pub(crate) fn run_id_for(plan: &Plan, owner: &str, nonce: u64) -> RunId {
-    let mut bytes = Vec::with_capacity(64 + owner.len());
+    let mut bytes = Vec::with_capacity(owner.len().saturating_add(64));
     bytes.extend_from_slice(plan.id().as_bytes());
     bytes.extend_from_slice(owner.as_bytes());
     bytes.extend_from_slice(&nonce.to_be_bytes());
@@ -195,9 +195,15 @@ pub(crate) fn reserve_cost(kind: &TaskKind) -> Cost {
 }
 
 /// Whether re-running an interrupted attempt is safe.
+///
+/// SECURITY: a plan's own `idempotent: true` is only honoured for tools that
+/// really are safe to repeat ([`crate::policy::tool_may_repeat`]); a plan
+/// cannot make a second `darm_memory_store` look harmless.
 pub(crate) fn is_idempotent(kind: &TaskKind) -> bool {
     match kind {
-        TaskKind::Tool { idempotent, .. } => *idempotent,
+        TaskKind::Tool {
+            idempotent, name, ..
+        } => *idempotent && crate::policy::tool_may_repeat(name),
         TaskKind::Approval { .. } => false,
         _ => true,
     }
@@ -237,7 +243,7 @@ pub fn backoff_ms(run: &RunId, task: &TaskId, attempt: u8, policy: &RetryPolicy)
     let digest = Hash32::digest("orch-jitter", &bytes);
     let mut word = [0u8; 8];
     word.copy_from_slice(&digest.as_bytes()[..8]);
-    let jitter = u64::from_be_bytes(word) % base;
+    let jitter = u64::from_be_bytes(word).checked_rem(base).unwrap_or(0);
     exp.saturating_add(jitter).min(u64::from(policy.cap_ms))
 }
 
@@ -365,13 +371,19 @@ impl Orchestrator {
             }
             if run.base == RunBase::Queued {
                 run.base = RunBase::Running;
-                active += 1;
+                active = active.saturating_add(1);
             }
         }
     }
 
     /// Drop the oldest finished runs beyond the retention cap.
-    fn evict_finished(&mut self) {
+    ///
+    /// SECURITY: this shifts run indices, so it must only be called where no
+    /// run index is held across the call: at the start of `submit` and
+    /// `poll`, and after replay. It used to run inside `end_run`, which left
+    /// callers (`refresh`, `dispatch_run`, `poll`) indexing a stale position
+    /// and panicking once retention kicked in.
+    pub(crate) fn evict_finished(&mut self) {
         let finished = self.runs.iter().filter(|r| r.terminal()).count();
         let mut excess = finished.saturating_sub(self.limits.retain_runs);
         if excess == 0 {
@@ -379,7 +391,7 @@ impl Orchestrator {
         }
         self.runs.retain(|r| {
             if excess > 0 && r.terminal() {
-                excess -= 1;
+                excess = excess.saturating_sub(1);
                 false
             } else {
                 true
@@ -398,6 +410,11 @@ impl Orchestrator {
                 at_ms,
                 plan,
             } => {
+                // SECURITY: only these labels exist; a journal naming any other
+                // owner was not written by this orchestrator.
+                if owner != "operator" && owner != "api" {
+                    return Err(OrchError::Journal("bad owner".into()));
+                }
                 let built = self.build_run(owner, plan, *nonce, *at_ms)?;
                 if parse_run(run)? != built.id {
                     return Err(OrchError::Journal("run id mismatch".into()));
@@ -643,7 +660,7 @@ impl Orchestrator {
         }
         r.base = base;
         r.finished_ms = Some(at_ms);
-        self.evict_finished();
+        // No eviction here: callers still hold `ri` (see `evict_finished`).
         self.promote_queued();
     }
 
