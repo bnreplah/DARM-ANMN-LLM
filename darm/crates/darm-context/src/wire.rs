@@ -110,7 +110,7 @@ fn b64_value(byte: u8) -> Option<u8> {
 /// Allocation free.
 pub fn base64_decoded_len(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let pad = bytes.iter().rev().take_while(|b| **b == b'=').count();
@@ -185,10 +185,10 @@ fn check_chunk(msg: &ChunkMsg) -> Result<(), &'static str> {
     {
         return Err("chunk proof shape");
     }
-    if let Some(blob) = &msg.blob_proof {
-        if blob.proof.path.len() > MAX_BLOB_PROOF_PATH {
-            return Err("blob proof too long");
-        }
+    if let Some(blob) = &msg.blob_proof
+        && blob.proof.path.len() > MAX_BLOB_PROOF_PATH
+    {
+        return Err("blob proof too long");
     }
     Ok(())
 }

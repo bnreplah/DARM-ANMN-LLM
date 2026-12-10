@@ -182,8 +182,12 @@ fn base_scores(state: &NsState, p: &QueryProfile) -> Result<BTreeMap<SegmentId, 
     Ok(out)
 }
 
-fn top_by_total(scores: &BTreeMap<SegmentId, Acc>, n: usize) -> Vec<(SegmentId, i64)> {
-    let mut v: Vec<(SegmentId, i64)> = scores.iter().map(|(id, a)| (*id, a.total())).collect();
+fn top_by_total(scores: &BTreeMap<SegmentId, Acc>, n: usize, positive_only: bool) -> Vec<(SegmentId, i64)> {
+    let mut v: Vec<(SegmentId, i64)> = scores
+        .iter()
+        .map(|(id, a)| (*id, a.total()))
+        .filter(|(_, t)| !positive_only || *t > 0)
+        .collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     v.truncate(n);
     v
@@ -220,7 +224,7 @@ fn expand_graph(
         return;
     }
     let cap = i64::from(gw);
-    let mut frontier: Vec<(SegmentId, i64)> = top_by_total(scores, SEEDS)
+    let mut frontier: Vec<(SegmentId, i64)> = top_by_total(scores, SEEDS, has_soft(p))
         .into_iter()
         .map(|(id, _)| (id, 1000))
         .collect();

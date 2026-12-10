@@ -39,7 +39,7 @@ fn defang(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     for (i, _) in lower.match_indices('<') {
-        let rest = lower.get(i + 1..).unwrap_or("");
+        let rest = lower.get(i + 1..).unwrap_or("").trim_start();
         let rest = rest.strip_prefix('/').unwrap_or(rest).trim_start();
         if rest.starts_with(FENCE) {
             out.push_str(text.get(last..i).unwrap_or(""));

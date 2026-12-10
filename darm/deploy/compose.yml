@@ -1,0 +1,75 @@
+# DARM node (mesh-llm with the DARM plugin) on one machine, hardened.
+#
+#   cd darm/deploy
+#   export DARM_IMAGE=<an image you built or trust that has mesh-llm on PATH>
+#   DARM_PRESET=laptop docker compose up -d        # pi | laptop | vps | gpu
+#   sh smoke.sh
+#
+# No image is built or pushed by this repository for the node itself: set
+# DARM_IMAGE yourself (see FABRIC-DEPLOY.md). This file was linted, not run.
+#
+# Everything binds to loopback. To reach the node from other machines put a
+# TLS proxy in front of it; do not change the port mappings to 0.0.0.0.
+# Secrets use compose `secrets:` files (mode 0600), never `environment:`.
+
+name: darm
+
+services:
+  darm:
+    image: ${DARM_IMAGE:?set DARM_IMAGE to an image that contains mesh-llm}
+    command: ["mesh-llm", "serve", "--port", "9337", "--console", "3131"]
+    env_file:
+      - presets/${DARM_PRESET:-laptop}.env
+    environment:
+      DARM_DATA_DIR: /var/lib/darm
+    volumes:
+      - darm-data:/var/lib/darm
+    ports:
+      - "127.0.0.1:9337:9337"
+      - "127.0.0.1:3131:3131"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: ${DARM_MEM_LIMIT:-2g}
+    restart: unless-stopped
+    networks: [darm]
+
+  # Optional archive node (existing darm-node). Enable with:
+  #   docker compose --profile archive up -d
+  # Needs ./secrets/write_token (create it with darm/ann/scripts/gen-token.sh).
+  darm-archive:
+    profiles: [archive]
+    build:
+      context: ../..
+      dockerfile: darm/ann/deploy/docker/Dockerfile.darm-node
+    environment:
+      DARM_NODE_WRITE_TOKEN_FILE: /run/secrets/write_token
+    secrets: [write_token]
+    volumes:
+      - archive-data:/var/lib/darm
+    ports:
+      - "127.0.0.1:8088:8088"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    restart: unless-stopped
+    networks: [darm]
+
+volumes:
+  darm-data:
+  archive-data:
+
+secrets:
+  write_token:
+    file: ./secrets/write_token
+
+networks:
+  darm:

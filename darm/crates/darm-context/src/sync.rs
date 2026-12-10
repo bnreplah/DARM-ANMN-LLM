@@ -163,6 +163,16 @@ impl CtxSync {
         self.distrust.contains(&(ns.clone(), *owner))
     }
 
+    /// Peers with rate-limit state (<= [`MAX_PEERS`]).
+    pub fn tracked_peers(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// Fetches currently waiting for chunks (<= `max_pending_fetch`).
+    pub fn pending_fetches(&self) -> usize {
+        self.pending_count()
+    }
+
     /// (successes, failures) reported through [`CtxSync::note_outcome`].
     pub fn peer_outcomes(&self, peer: &str) -> (u32, u32) {
         self.peers.get(peer).map_or((0, 0), |p| (p.ok, p.failed))

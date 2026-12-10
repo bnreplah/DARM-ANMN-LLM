@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(neg_log2_q32(0), 64u64 << 32);
         let mut x = u64::MAX;
         let mut previous = neg_log2_q32(x);
-        for _ in 0..500 {
+        while x > 8 {
             x -= x / 5 + 1;
             let now = neg_log2_q32(x);
             assert!(now >= previous, "monotone at {x}");

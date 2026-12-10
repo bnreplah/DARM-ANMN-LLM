@@ -4,6 +4,12 @@
 //! Threat model: links read from disk or a peer are hostile. `verify` bounds
 //! the length, recomputes every hash and fails closed on any gap, reorder,
 //! edit or time regression.
+//!
+//! Security contract: a chain proves ORDER and INTEGRITY relative to an
+//! anchored head only. Links carry no chain identity or signature, so the same
+//! links verify under any chain id; the caller must bind a chain to its owner
+//! (for example by the name used in [`crate::named_root`]) and compare the head
+//! returned by `verify` with the head anchored in a checkpoint.
 
 use crate::error::{CortexError, Result};
 use darm_core::Hash32;
@@ -13,19 +19,25 @@ use serde::{Deserialize, Serialize};
 /// Longest chain `verify` accepts in one call.
 pub const MAX_CHAIN_LINKS: usize = 16_000_000;
 
+/// One link of a segment chain. Fields are untrusted when read from outside;
+/// run [`SegmentChain::verify`] before relying on any of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChainLink {
+    /// Hash of the previous link (`Hash32::ZERO` for the first).
     pub prev: Hash32,
+    /// Zero-based position in the chain.
     pub seq: u64,
     /// Segment id (darm-context catalog) this link records.
     pub segment: Hash32,
     /// Territory blob the segment points into.
     pub blob: Hash32,
+    /// Caller-supplied time; must not go backwards along the chain.
     pub at_ms: u64,
 }
 
 impl ChainLink {
-    /// Domain `cortex-link`; covers `prev`, so edits break the chain.
+    /// Domain `cortex-link`; covers `prev`, `seq`, `segment`, `blob` and
+    /// `at_ms`, so an edit to any field breaks the chain. Pure; never fails.
     pub fn hash(&self) -> Hash32 {
         let mut c = Canonical::new("cortex-link");
         c.fixed32(self.prev.as_bytes())
@@ -37,6 +49,8 @@ impl ChainLink {
     }
 }
 
+/// Head and length of an append-only chain. Single-owner (`&mut self`); wrap
+/// in a lock to share. Holds three words, never the links themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SegmentChain {
     head: Hash32,
@@ -45,23 +59,32 @@ pub struct SegmentChain {
 }
 
 impl SegmentChain {
+    /// Hash of the last link (`Hash32::ZERO` when empty).
     pub fn head(&self) -> Hash32 {
         self.head
     }
 
+    /// Number of links.
     pub fn len(&self) -> u64 {
         self.len
     }
 
+    /// True when no link was appended.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Append a link. `at_ms` is caller-supplied (no clock is read here) and
     /// must not go backwards; the link must be persisted by the caller.
+    /// Fails (changing nothing) at [`MAX_CHAIN_LINKS`], the same bound
+    /// `verify` applies, so a chain this type built always re-verifies.
     pub fn append(&mut self, segment: Hash32, blob: Hash32, at_ms: u64) -> Result<ChainLink> {
         if at_ms < self.last_at_ms {
             return Err(CortexError::Rejected("chain time went backwards"));
+        }
+        // SECURITY: keep append and verify bounds identical.
+        if usize::try_from(self.len).map_or(true, |n| n >= MAX_CHAIN_LINKS) {
+            return Err(CortexError::LimitExceeded("chain too long"));
         }
         let seq = self.len;
         let next_len = seq
@@ -88,7 +111,9 @@ impl SegmentChain {
         Self::from_links(links).map(|c| c.head)
     }
 
-    /// Verify `links` and return a chain positioned to continue after them.
+    /// Verify `links` (untrusted) and return a chain positioned to continue
+    /// after them. Bounded by [`MAX_CHAIN_LINKS`]; allocates nothing; never
+    /// panics; fails closed on the first gap, reorder, edit or time regression.
     pub fn from_links(links: &[ChainLink]) -> Result<Self> {
         if links.len() > MAX_CHAIN_LINKS {
             return Err(CortexError::LimitExceeded("chain too long"));
@@ -106,7 +131,7 @@ impl SegmentChain {
                 return Err(CortexError::Verification("link time"));
             }
             chain.head = link.hash();
-            chain.len = want_seq + 1;
+            chain.len = want_seq.saturating_add(1);
             chain.last_at_ms = link.at_ms;
         }
         Ok(chain)
@@ -170,6 +195,19 @@ mod tests {
         let mut t = good;
         t[3].seq = 9;
         assert!(SegmentChain::verify(&t).is_err(), "seq");
+    }
+
+    #[test]
+    fn append_stops_at_the_verify_bound() {
+        let mut c = SegmentChain::default();
+        c.len = MAX_CHAIN_LINKS as u64 - 1;
+        assert!(c.append(h(1), h(2), 0).is_ok());
+        let before = c.clone();
+        assert_eq!(
+            c.append(h(1), h(2), 0),
+            Err(CortexError::LimitExceeded("chain too long"))
+        );
+        assert_eq!(c, before);
     }
 
     #[test]

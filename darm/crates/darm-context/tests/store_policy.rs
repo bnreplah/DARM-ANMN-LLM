@@ -235,7 +235,7 @@ fn limits_are_enforced() {
 }
 
 #[test]
-fn global_quota_eviction_removes_oldest() {
+fn global_quota_rejects_when_full() {
     let me = node(1);
     let limits = ContextLimits {
         max_total_bytes: 250,
@@ -246,7 +246,6 @@ fn global_quota_eviction_removes_oldest() {
     s.put(&op, &ns("a"), &[1u8; 100], meta(), me, 10).unwrap();
     s.put(&op, &ns("a"), &[2u8; 100], meta(), me, 20).unwrap();
     assert!(s.put(&op, &ns("a"), &[3u8; 100], meta(), me, 30).is_err());
-    // Shrink the limit by reopening is not supported; sweep keeps within quota.
     assert_eq!(s.sweep(40).evicted, 0);
     assert_eq!(s.stats().bytes, 200);
 }
@@ -369,5 +368,33 @@ fn agents_cannot_touch_ctx_or_other_namespaces() {
     assert!(matches!(
         s.list(&g, &ns("team"), None, 5),
         Err(ContextError::Denied(_))
+    ));
+}
+
+#[test]
+fn audit_event_rewritten_with_valid_frame_checksum_breaks_chain_on_open() {
+    let me = node(1);
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut s = open_dir(dir.path(), 1, matrix_policy(&me)).unwrap();
+        for i in 0..3u8 {
+            s.put(&Principal::Operator, &ns("shared"), &[i + 1; 10], meta(), me, 1).unwrap();
+        }
+    }
+    let aud = dir.path().join("audit.log");
+    let frames = util::read_frames(&aud, 1 << 20, 1000).unwrap();
+    assert_eq!(frames.len(), 3);
+    let mut ev: AuditEvent = serde_json::from_slice(&frames[1]).unwrap();
+    ev.at_ms += 1; // history rewrite, valid framing
+    std::fs::remove_file(&aud).unwrap();
+    let mut f = util::open_log_append(&aud).unwrap();
+    for (i, frame) in frames.iter().enumerate() {
+        let bytes = if i == 1 { serde_json::to_vec(&ev).unwrap() } else { frame.clone() };
+        util::append_frame(&mut f, &bytes).unwrap();
+    }
+    drop(f);
+    assert!(matches!(
+        open_dir(dir.path(), 1, matrix_policy(&me)),
+        Err(ContextError::Corrupt(_))
     ));
 }

@@ -4,6 +4,10 @@
 //! Threat model: parameters come from operator configuration (trusted but
 //! fallible). `validate` fails closed on anything outside the ceilings, so a
 //! typo cannot switch a cap off.
+//!
+//! Security contract: [`validate`] is the single gate; `Cortex::try_new` calls
+//! it, and `Cortex::new` stays fail-closed (every mutator rejects) when it
+//! fails. Nothing here reads input from the network.
 
 use crate::error::{CortexError, Result};
 use darm_core::NodeId;
@@ -17,10 +21,13 @@ pub const MIN_DECAY_1024: u16 = 512;
 /// Hard ceiling for table sizes configured through [`AbuseLimits`].
 pub const MAX_TABLE_ENTRIES: usize = 16_000_000;
 
+/// How edges are created, reinforced, decayed, pruned and promoted. Validated
+/// ranges are listed on [`validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LearnParams {
     /// Co-retrieval count within `window_epochs` before a pathway is created.
     pub create_threshold: u16,
+    /// Width, in epochs, of the creation window (`1..=256`).
     pub window_epochs: u16,
     /// Milli units added per accepted event.
     pub reinforce_milli: u32,
@@ -30,6 +37,7 @@ pub struct LearnParams {
     pub prune_floor_milli: u32,
     /// At or above this for `promote_epochs` epochs an edge is promoted.
     pub promote_milli: u32,
+    /// Consecutive epochs the edge must stay above `promote_milli` (`1..=256`).
     pub promote_epochs: u16,
 }
 
@@ -47,6 +55,8 @@ impl Default for LearnParams {
     }
 }
 
+/// Hard budgets against flooding and Sybils. Every value is range checked by
+/// [`validate`]; none can be set to "unlimited".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbuseLimits {
     /// Per origin, per epoch, total accepted milli units.
@@ -59,7 +69,9 @@ pub struct AbuseLimits {
     pub per_origin_edges_per_epoch: u32,
     /// Reputation (0..=1000) an origin needs before its events count.
     pub min_reputation_milli: u16,
+    /// Most distinct edges stored (`1..=MAX_TABLE_ENTRIES`).
     pub max_edges_total: usize,
+    /// Most distinct nodes stored (`1..=MAX_TABLE_ENTRIES`), counted per shard.
     pub max_nodes_total: usize,
 }
 
@@ -78,7 +90,15 @@ impl Default for AbuseLimits {
 }
 
 /// Supplies reputation from the existing DARM reputation system.
+///
+/// SECURITY: this is the reputation gate. It is trusted: a view that returns
+/// high values for unknown nodes defeats it. It is called with NO crate lock
+/// held, so a slow or re-entrant implementation cannot deadlock the cortex,
+/// but it is called on every `observe`, `observe_signed` and `merge` with an
+/// attacker-chosen node id, so it must be cheap and must not panic.
 pub trait ReputationView: Send + Sync {
+    /// Reputation of `node` in `0..=1000`; unknown nodes should return a low
+    /// value.
     fn reputation_milli(&self, node: &NodeId) -> u16;
 }
 
@@ -90,7 +110,14 @@ fn ensure(ok: bool, what: &'static str) -> Result<()> {
     }
 }
 
-/// Check every parameter against its range. Fails closed.
+/// Check every parameter against its range. Fails closed; never panics.
+///
+/// Ranges: `create_threshold` 1..=64, `window_epochs` and `promote_epochs`
+/// 1..=256, `decay_per_epoch_1024` 512..=1023, `reinforce_milli` in
+/// `1..=per_origin_edge_epoch_milli`, `prune_floor_milli < promote_milli <=
+/// Weight::CAP`, budgets `1..=`[`MAX_BUDGET_MILLI`] with the per-origin-edge
+/// budget not above the other two, `per_origin_edges_per_epoch` 1..=4096,
+/// `min_reputation_milli <= 1000`, table caps `1..=`[`MAX_TABLE_ENTRIES`].
 pub fn validate(learn: &LearnParams, abuse: &AbuseLimits) -> Result<()> {
     ensure(
         (1..=64).contains(&learn.create_threshold),
@@ -158,6 +185,9 @@ fn validate_abuse(abuse: &AbuseLimits) -> Result<()> {
 /// multiplication by `decay/1024` (floor). The table ends at the first `k`
 /// where `max_total * factor` rounds to zero, so its length is the horizon:
 /// anything older contributes exactly 0 and may be dropped.
+///
+/// Bounded: at most [`MAX_HORIZON`] entries (128 KiB); errors beyond that.
+/// All arithmetic is saturating, so no `max_total` can overflow it.
 pub fn decay_table(decay_per_epoch_1024: u16, max_total: u32) -> Result<Vec<u64>> {
     ensure(
         (MIN_DECAY_1024..1024).contains(&decay_per_epoch_1024),
@@ -165,12 +195,12 @@ pub fn decay_table(decay_per_epoch_1024: u16, max_total: u32) -> Result<Vec<u64>
     )?;
     let mut table = Vec::new();
     let mut f: u64 = 1u64 << 32;
-    while (u64::from(max_total) * f) >> 32 > 0 {
+    while u64::from(max_total).saturating_mul(f) >> 32 > 0 {
         if table.len() >= MAX_HORIZON {
             return Err(CortexError::Rejected("decay horizon too long"));
         }
         table.push(f);
-        f = (f * u64::from(decay_per_epoch_1024)) >> 10;
+        f = f.saturating_mul(u64::from(decay_per_epoch_1024)) >> 10;
     }
     Ok(table)
 }

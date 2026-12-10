@@ -222,9 +222,8 @@ pub trait Policy: Send + Sync {
 }
 
 /// Read-only plugin tools the conservative policy knows.
-const READ_TOOLS: [&str; 10] = [
+const READ_TOOLS: [&str; 9] = [
     "darm_context_resolve",
-    "darm_context_search",
     "darm_context_query",
     "darm_context_list",
     "darm_context_audit",

@@ -308,12 +308,7 @@ fn nested_scope_isolation() {
 }
 
 #[test]
-fn every_limit_returns_limit_exceeded() {
-    let lim = |f: fn(&mut VectorLimits)| {
-        let mut l = VectorLimits::default();
-        f(&mut l);
-        l
-    };
+fn record_and_space_limits_return_limit_exceeded() {
     // dimension
     let mut db = mem_db();
     let err = db.create_collection(&path("d"), spec(vec![dense("t", 4097, vec![])]));
@@ -367,6 +362,15 @@ fn every_limit_returns_limit_exceeded() {
         db.upsert(&path("x"), many),
         Err(VectorError::LimitExceeded("attrs per record"))
     );
+}
+
+#[test]
+fn size_and_count_limits_return_limit_exceeded() {
+    let lim = |f: fn(&mut VectorLimits)| {
+        let mut l = VectorLimits::default();
+        f(&mut l);
+        l
+    };
     // record size (tiny cap)
     let mut small = VectorDb::open(None, lim(|l| l.max_record_bytes = 200)).unwrap();
     small
@@ -405,6 +409,10 @@ fn every_limit_returns_limit_exceeded() {
         }
     }
     assert_eq!(hit, Some(VectorError::LimitExceeded("total vector bytes")));
+}
+
+#[test]
+fn query_limits_return_limit_exceeded() {
     // k, oversample, stages, filters, subtree fan-out
     let db = seeded_db(5, 4, vec![], 3);
     let mut q = dense_query(Scope::Exact(path("c")), vec![1.0; 4], 21);

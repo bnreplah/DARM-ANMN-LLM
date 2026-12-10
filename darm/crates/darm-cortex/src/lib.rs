@@ -9,7 +9,24 @@
 //! mergeable set of per-origin counters (CRDT style); weights, decay and
 //! pruning are pure functions of that state and an epoch number.
 //! Library rules: no network, no `unsafe`, no randomness, caller-supplied time.
+//!
+//! # Security contract (crate level)
+//!
+//! * Untrusted input: signed delta batches and signed observations from peers
+//!   ([`delta::SignedDeltaBatch`], [`delta::SignedObservation`]), links read
+//!   from disk or peers ([`chain::SegmentChain::verify`]), and any bytes given
+//!   to a `decode` or `from_bytes` function. Everything else (parameters,
+//!   [`graph::Observation`] given to the unsigned `observe`, the
+//!   [`policy::ReputationView`], window items) comes from trusted local code.
+//! * Every decoder bounds size and count before allocating and never panics;
+//!   every table, counter, queue and history has a hard ceiling.
+//! * Nothing here reads a clock, a random source, the network or the file
+//!   system, and nothing prints or logs. `Debug` output never contains key
+//!   material and is size-bounded for the large types.
+//! * Lock order is fixed (see [`graph`]); a poisoned lock yields
+//!   [`error::CortexError::Corrupt`], never a panic.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 pub mod chain;
 pub mod checkpoint;

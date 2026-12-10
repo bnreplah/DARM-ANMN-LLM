@@ -30,8 +30,8 @@ pub fn tool_descriptors() -> Vec<McpTool> {
             read_only: true,
         },
         McpTool {
-            name: "darm_context_search",
-            description: "Search stored context passages",
+            name: "darm_vector_search",
+            description: "Search a vector collection",
             read_only: true,
         },
         McpTool {
@@ -199,10 +199,10 @@ mod tests {
 
     #[test]
     fn call_is_parsed_not_executed_and_unknown_tools_refused() {
-        let call = r#"{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"darm_context_search","arguments":{"query":"x"}}}"#;
+        let call = r#"{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"darm_vector_search","arguments":{"query":"x"}}}"#;
         match handle_request(call.as_bytes()).unwrap() {
             McpAction::Call(c) => {
-                assert_eq!(c.name, "darm_context_search");
+                assert_eq!(c.name, "darm_vector_search");
                 assert_eq!(c.id, "a");
             }
             other => panic!("{other:?}"),

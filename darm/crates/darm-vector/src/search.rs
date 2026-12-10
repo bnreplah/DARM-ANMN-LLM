@@ -461,13 +461,13 @@ fn scan<'a>(
 fn rescore_full<'a>(plan: &Plan<'_>, found: Vec<Cand<'a>>, n: usize) -> Vec<Cand<'a>> {
     let mut top = TopK::new(n);
     for cand in found {
-        if let Some(value) = cand.stored.body.vectors.get(&plan.stage.space) {
-            if let Some(score) = full_score(plan, value, None) {
-                top.push(Cand {
-                    key: to_nano(score),
-                    ..cand
-                });
-            }
+        if let Some(value) = cand.stored.body.vectors.get(&plan.stage.space)
+            && let Some(score) = full_score(plan, value, None)
+        {
+            top.push(Cand {
+                key: to_nano(score),
+                ..cand
+            });
         }
     }
     top.finish()
@@ -489,12 +489,12 @@ fn rescore_pool<'a>(plans: &[Plan<'_>], lists: &[Vec<Cand<'a>>]) -> Option<Vec<C
     let mut pool = Vec::new();
     'outer: for rank in 0..longest {
         for list in &sources {
-            if let Some(cand) = list.get(rank) {
-                if seen.insert((cand.view, cand.stored.id)) {
-                    pool.push(*cand);
-                    if pool.len() >= MAX_RESCORE_CANDIDATES {
-                        break 'outer;
-                    }
+            if let Some(cand) = list.get(rank)
+                && seen.insert((cand.view, cand.stored.id))
+            {
+                pool.push(*cand);
+                if pool.len() >= MAX_RESCORE_CANDIDATES {
+                    break 'outer;
                 }
             }
         }

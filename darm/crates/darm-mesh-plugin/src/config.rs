@@ -156,6 +156,8 @@ pub struct DarmConfig {
     /// Assumed per-validator miss rate for *modeled* admission estimates
     /// (Paper 1: 0.01 conservative, 5e-4 optimistic). Not a measurement.
     pub assumed_p_node: f64,
+    /// Context, vector, cortex and orchestration (`DARM_CTX*`, `DARM_ORCH*`).
+    pub fabric: FabricConfig,
 }
 
 impl Default for DarmConfig {
@@ -189,7 +191,175 @@ impl Default for DarmConfig {
             pool_min_age_ms: darm_compute::pool::DEFAULT_MIN_AGE_MS,
             admission_threshold: Threshold::TWO_THIRDS,
             assumed_p_node: 0.01,
+            fabric: FabricConfig::default(),
         }
+    }
+}
+
+/// How context blobs replicate between nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtxSyncMode {
+    /// Replicate only namespaces whose policy says `Mesh`.
+    Auto,
+    Off,
+    Mesh,
+}
+
+/// Fabric settings. Every numeric value is clamped to a hard ceiling; a
+/// value that does not parse fails startup naming the key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FabricConfig {
+    /// `DARM_CTX` (default on): context tools, `darm.ctx` expansion, anchoring.
+    pub ctx: bool,
+    pub ctx_max_blob_bytes: u64,
+    pub ctx_max_total_mb: u64,
+    pub ctx_policy_file: Option<PathBuf>,
+    /// Namespaces chat callers (the OpenAI API) may reference.
+    pub ctx_api_namespaces: Vec<String>,
+    pub ctx_replicas: u8,
+    pub ctx_sync: CtxSyncMode,
+    pub ctx_anchor_interval_s: u64,
+    pub ctx_budget_chars: usize,
+    /// Archive every successful chat exchange here (off when `None`).
+    pub ctx_scribe_namespace: Option<String>,
+    pub vector_max_records: u64,
+    pub vector_max_mb: u64,
+    /// `DARM_CORTEX` (default on): learned pathways.
+    pub cortex: bool,
+    /// `DARM_ORCH` (default on): orchestrator tools.
+    pub orch: bool,
+    pub orch_max_runs: usize,
+    pub orch_concurrency: usize,
+    pub orch_grants_file: Option<PathBuf>,
+    pub orch_tools_approval: Vec<String>,
+}
+
+impl Default for FabricConfig {
+    fn default() -> Self {
+        Self {
+            ctx: true,
+            ctx_max_blob_bytes: 4 * 1024 * 1024,
+            ctx_max_total_mb: 512,
+            ctx_policy_file: None,
+            ctx_api_namespaces: Vec::new(),
+            ctx_replicas: 2,
+            ctx_sync: CtxSyncMode::Auto,
+            ctx_anchor_interval_s: 300,
+            ctx_budget_chars: 24_000,
+            ctx_scribe_namespace: None,
+            vector_max_records: 100_000,
+            vector_max_mb: 256,
+            cortex: true,
+            orch: true,
+            orch_max_runs: 2,
+            orch_concurrency: 4,
+            orch_grants_file: None,
+            orch_tools_approval: Vec::new(),
+        }
+    }
+}
+
+fn reject(key: &str, why: &str) -> DarmError {
+    DarmError::Rejected(format!("{key}: {why}"))
+}
+
+fn strict_flag(get: &dyn Fn(&str) -> Option<String>, key: &str, default: bool) -> Result<bool> {
+    match get(key).map(|v| v.trim().to_ascii_lowercase()) {
+        None => Ok(default),
+        Some(v) if matches!(v.as_str(), "on" | "1" | "true" | "yes") => Ok(true),
+        Some(v) if matches!(v.as_str(), "off" | "0" | "false" | "no") => Ok(false),
+        Some(_) => Err(reject(key, "must be on|off")),
+    }
+}
+
+/// Unparsable fails startup; out of range clamps.
+fn strict_num(
+    get: &dyn Fn(&str) -> Option<String>,
+    key: &str,
+    default: u64,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<u64> {
+    match get(key) {
+        None => Ok(default.clamp(*range.start(), *range.end())),
+        Some(v) => v
+            .trim()
+            .parse::<u64>()
+            .map(|n| n.clamp(*range.start(), *range.end()))
+            .map_err(|_| reject(key, "must be a non-negative integer")),
+    }
+}
+
+fn name_list(get: &dyn Fn(&str) -> Option<String>, key: &str, max: usize) -> Result<Vec<String>> {
+    let Some(value) = get(key) else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if items.len() > max {
+        return Err(reject(key, "too many entries"));
+    }
+    Ok(items)
+}
+
+fn valid_ns(name: &str) -> bool {
+    darm_context::NamespaceName::parse(name).is_ok()
+}
+
+impl FabricConfig {
+    /// Parse from any key lookup (the process environment in production).
+    /// Never panics; every error names the offending key and never echoes a
+    /// secret (none of these keys holds one).
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
+        let d = Self::default();
+        let ctx_api_namespaces = name_list(get, "DARM_CTX_API_NAMESPACES", 16)?;
+        if let Some(bad) = ctx_api_namespaces.iter().find(|n| !valid_ns(n)) {
+            return Err(reject("DARM_CTX_API_NAMESPACES", &format!("invalid namespace {bad:?}")));
+        }
+        let scribe = get("DARM_CTX_SCRIBE_NAMESPACE")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        if scribe.as_deref().is_some_and(|n| !valid_ns(n)) {
+            return Err(reject("DARM_CTX_SCRIBE_NAMESPACE", "invalid namespace"));
+        }
+        let sync = match get("DARM_CTX_SYNC").map(|v| v.trim().to_ascii_lowercase()) {
+            None => d.ctx_sync,
+            Some(v) if v == "off" => CtxSyncMode::Off,
+            Some(v) if v == "mesh" => CtxSyncMode::Mesh,
+            Some(_) => return Err(reject("DARM_CTX_SYNC", "must be off|mesh")),
+        };
+        let tools = name_list(get, "DARM_ORCH_TOOLS_APPROVAL", 32)?;
+        if tools.iter().any(|t| !darm_orchestrator::policy::tool_name_ok(t)) {
+            return Err(reject("DARM_ORCH_TOOLS_APPROVAL", "invalid tool name"));
+        }
+        let path = |key: &str| get(key).map(|v| PathBuf::from(v.trim())).filter(|p| !p.as_os_str().is_empty());
+        Ok(Self {
+            ctx: strict_flag(get, "DARM_CTX", d.ctx)?,
+            ctx_max_blob_bytes: strict_num(get, "DARM_CTX_MAX_BLOB_BYTES", d.ctx_max_blob_bytes, 1..=16 * 1024 * 1024)?,
+            ctx_max_total_mb: strict_num(get, "DARM_CTX_MAX_TOTAL_MB", d.ctx_max_total_mb, 1..=65_536)?,
+            ctx_policy_file: path("DARM_CTX_POLICY_FILE"),
+            ctx_api_namespaces,
+            ctx_replicas: strict_num(get, "DARM_CTX_REPLICAS", u64::from(d.ctx_replicas), 1..=5)? as u8,
+            ctx_sync: sync,
+            ctx_anchor_interval_s: strict_num(get, "DARM_CTX_ANCHOR_INTERVAL_S", d.ctx_anchor_interval_s, 30..=86_400)?,
+            ctx_budget_chars: strict_num(get, "DARM_CTX_BUDGET_CHARS", d.ctx_budget_chars as u64, 0..=200_000)? as usize,
+            ctx_scribe_namespace: scribe,
+            vector_max_records: strict_num(get, "DARM_VECTOR_MAX_RECORDS", d.vector_max_records, 1..=1_000_000)?,
+            vector_max_mb: strict_num(get, "DARM_VECTOR_MAX_MB", d.vector_max_mb, 1..=4096)?,
+            cortex: strict_flag(get, "DARM_CORTEX", d.cortex)?,
+            orch: strict_flag(get, "DARM_ORCH", d.orch)?,
+            orch_max_runs: strict_num(get, "DARM_ORCH_MAX_RUNS", d.orch_max_runs as u64, 1..=8)? as usize,
+            orch_concurrency: strict_num(get, "DARM_ORCH_CONCURRENCY", d.orch_concurrency as u64, 1..=8)? as usize,
+            orch_grants_file: path("DARM_ORCH_GRANTS_FILE"),
+            orch_tools_approval: tools,
+        })
+    }
+
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(&|key| std::env::var(key).ok())
     }
 }
 
@@ -368,6 +538,7 @@ impl DarmConfig {
                 Err(_) => defaults.admission_threshold,
             },
             assumed_p_node: number("DARM_ASSUMED_P_NODE", defaults.assumed_p_node).clamp(1e-9, 0.5),
+            fabric: FabricConfig::from_env()?,
         })
     }
 }
@@ -456,6 +627,53 @@ mod tests {
             vec![WorkloadKind::Inference, WorkloadKind::Harnessing]
         );
         assert!(rejected.is_err());
+    }
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn fabric_defaults_are_safe() {
+        let c = FabricConfig::from_lookup(&lookup(&[])).unwrap();
+        assert_eq!(c, FabricConfig::default());
+        assert!(c.ctx_api_namespaces.is_empty(), "no namespace exposed to API callers");
+        assert!(c.ctx_scribe_namespace.is_none(), "scribe is opt-in");
+        assert!(c.ctx_policy_file.is_none());
+        assert_eq!(c.ctx_sync, CtxSyncMode::Auto);
+    }
+
+    #[test]
+    fn fabric_values_clamp_and_invalid_values_name_the_key() {
+        let c = FabricConfig::from_lookup(&lookup(&[
+            ("DARM_CTX_REPLICAS", "99"),
+            ("DARM_CTX_ANCHOR_INTERVAL_S", "1"),
+            ("DARM_CTX_MAX_BLOB_BYTES", "999999999999"),
+            ("DARM_ORCH", "off"),
+            ("DARM_CTX_API_NAMESPACES", "notes, docs"),
+        ]))
+        .unwrap();
+        assert_eq!(c.ctx_replicas, 5);
+        assert_eq!(c.ctx_anchor_interval_s, 30);
+        assert_eq!(c.ctx_max_blob_bytes, 16 * 1024 * 1024);
+        assert!(!c.orch);
+        assert_eq!(c.ctx_api_namespaces, ["notes", "docs"]);
+        for (key, value) in [
+            ("DARM_CTX", "maybe"),
+            ("DARM_CTX_REPLICAS", "many"),
+            ("DARM_CTX_SYNC", "everywhere"),
+            ("DARM_CTX_API_NAMESPACES", "ok,_ctx"),
+            ("DARM_CTX_SCRIBE_NAMESPACE", "Bad Name"),
+            ("DARM_ORCH_TOOLS_APPROVAL", "rm"),
+            ("DARM_ORCH_MAX_RUNS", "-1"),
+        ] {
+            let err = FabricConfig::from_lookup(&lookup(&[(key, value)])).unwrap_err();
+            assert!(err.to_string().contains(key), "{key}: {err}");
+        }
     }
 
     #[test]
