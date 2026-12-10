@@ -104,9 +104,7 @@ impl WorkingWindow {
         }
         // SECURITY: the byte bound is enforced by eviction, like the token
         // bound, so memory stays under MAX_TOTAL_BYTES whatever the item mix.
-        while self
-            .used_tokens
-            .saturating_add(u64::from(item.tokens))
+        while self.used_tokens.saturating_add(u64::from(item.tokens))
             > u64::from(self.capacity_tokens)
             || self.items.len() >= Self::MAX_ITEMS
             || self.used_bytes.saturating_add(item.text.len()) > Self::MAX_TOTAL_BYTES

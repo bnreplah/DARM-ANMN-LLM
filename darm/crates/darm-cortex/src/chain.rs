@@ -199,8 +199,10 @@ mod tests {
 
     #[test]
     fn append_stops_at_the_verify_bound() {
-        let mut c = SegmentChain::default();
-        c.len = MAX_CHAIN_LINKS as u64 - 1;
+        let mut c = SegmentChain {
+            len: MAX_CHAIN_LINKS as u64 - 1,
+            ..SegmentChain::default()
+        };
         assert!(c.append(h(1), h(2), 0).is_ok());
         let before = c.clone();
         assert_eq!(

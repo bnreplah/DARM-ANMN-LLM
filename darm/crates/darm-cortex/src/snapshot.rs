@@ -457,7 +457,9 @@ mod tests {
                 let mut epoch = 0u64;
                 let mut aggs = Vec::new();
                 for _ in 0..40 {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     epoch += 1 + (seed >> 60) % 4;
                     aggs.push(EpochAgg {
                         epoch,
