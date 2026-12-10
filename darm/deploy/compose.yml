@@ -29,7 +29,7 @@ services:
       - "127.0.0.1:3131:3131"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=256m,nosuid,nodev
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

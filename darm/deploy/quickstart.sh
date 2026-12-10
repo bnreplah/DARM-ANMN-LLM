@@ -99,6 +99,12 @@ safe_path() {
 }
 safe_path "$data_dir" "--data-dir"
 safe_path "$config_dir" "--config-dir"
+# Never take over (chmod 700) the filesystem root or the home directory.
+for guarded in "$data_dir" "$config_dir"; do
+  case "$guarded" in
+    /|"$HOME"|"$HOME"/) die "refusing to use $guarded as a private directory" ;;
+  esac
+done
 
 owner_uid() {
   if stat -c '%u' -- "$1" >/dev/null 2>&1; then
@@ -142,6 +148,8 @@ if [ "$gen_token" -eq 1 ]; then
   fi
   tmp_token="$token_file.tmp.$$"
   ( umask 077; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$tmp_token" )
+  # POSIX sh has no pipefail: confirm the pipeline really produced 64 hex digits.
+  [ "$(wc -c < "$tmp_token" | tr -d ' ')" = 64 ] || { rm -f -- "$tmp_token"; die "could not read random bytes"; }
   chmod 600 -- "$tmp_token"
   mv -f -- "$tmp_token" "$token_file"
   printf 'quickstart: wrote a new 256-bit token file %s (mode 600); its value is not printed\n' "$token_file"

@@ -130,10 +130,33 @@ pub fn handle_ctx_message(f: &Fabric, source_peer: &str, body: &[u8], now_ms: u6
         rt.note_peer(source_peer);
         let peer = peer_info(node, source_peer);
         let view = NodeAnchorView::new(node);
+        check_own_head(rt, &view, &message);
         let rt = &mut *rt;
         Ok(rt.sync.handle(&mut rt.store, &view, &peer, message, now_ms))
     })
     .unwrap_or_default()
+}
+
+/// When a head that WE signed comes back over the channel (a peer echoing it
+/// or replicating it), and it is verified and anchored, compare our audit
+/// log with it. A mismatch means the on-disk log was edited or truncated: the
+/// fault flag is set and every context tool then fails closed.
+fn check_own_head(rt: &mut CtxRuntime, view: &dyn darm_context::AnchorView, message: &CtxWire) {
+    let CtxWire::Head { head } = message else {
+        return;
+    };
+    if head.head.owner != rt.local || head.verify().is_err() {
+        return;
+    }
+    if view
+        .finalized_anchor(&head.head.ns, &head.head.id())
+        .is_none()
+    {
+        return;
+    }
+    if rt.store.verify_audit_against_head(&head.head).is_err() {
+        rt.audit_fault = true;
+    }
 }
 
 /// Periodic work: expire blobs, drive replication, anchor due namespaces.

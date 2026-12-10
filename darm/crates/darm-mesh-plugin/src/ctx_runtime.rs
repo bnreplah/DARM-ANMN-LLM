@@ -7,7 +7,8 @@
 
 use crate::config::{CtxSyncMode, DarmConfig, FabricConfig};
 use darm_context::{
-    ContextLimits, ContextPolicy, ContextStore, CtxSync, MemoryEmbedder, NamespaceName, SyncConfig,
+    AnchorView, ContextLimits, ContextPolicy, ContextStore, CtxSync, MemoryEmbedder, NamespaceHead,
+    NamespaceName, SyncConfig,
 };
 use darm_core::NodeId;
 use darm_cortex::{AbuseLimits, Cortex, LearnParams, ReputationView};
@@ -135,6 +136,75 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Most anchored heads kept in the sidecar (one per namespace).
+const MAX_ANCHORED_HEADS: usize = 64;
+/// Audit events the context store keeps (it has no rotation yet).
+pub const AUDIT_CAP: u64 = darm_context::MAX_AUDIT_EVENTS as u64;
+/// Warn from this fill level on (90 percent).
+pub const AUDIT_NEAR_CAP: u64 = AUDIT_CAP / 10 * 9;
+
+/// The newest head this node signed and anchored for each of its namespaces,
+/// kept so the audit log can be checked against it after a restart (a log
+/// edit or truncation behind the anchor is otherwise invisible).
+///
+/// SECURITY: the file lives in the private data directory; it is only as
+/// strong as that directory unless the heads are also checked against the
+/// finalized ledger anchors ([`CtxRuntime::verify_audit_anchors`]).
+#[derive(Debug)]
+pub struct AnchoredHeads {
+    path: Option<PathBuf>,
+    heads: BTreeMap<String, NamespaceHead>,
+}
+
+impl AnchoredHeads {
+    pub fn open(path: Option<PathBuf>) -> Result<Self, String> {
+        let heads = match &path {
+            Some(p) => match read_capped(p, 256 * 1024) {
+                Ok(bytes) => darm_orchestrator::parse_bounded::<BTreeMap<String, NamespaceHead>>(
+                    &bytes,
+                    256 * 1024,
+                )
+                .map_err(|_| "anchored-head file is corrupt".to_string())?,
+                Err(()) if !p.exists() => BTreeMap::new(),
+                Err(()) => return Err("anchored-head file is unreadable".to_string()),
+            },
+            None => BTreeMap::new(),
+        };
+        if heads.len() > MAX_ANCHORED_HEADS {
+            return Err("anchored-head file is corrupt".to_string());
+        }
+        Ok(Self { path, heads })
+    }
+
+    /// Remember `head` (newest epoch per namespace wins) and persist.
+    pub fn record(&mut self, head: &NamespaceHead) -> Result<(), String> {
+        let key = head.ns.as_str().to_string();
+        if self
+            .heads
+            .get(&key)
+            .is_some_and(|old| old.epoch >= head.epoch)
+        {
+            return Ok(());
+        }
+        if !self.heads.contains_key(&key) && self.heads.len() >= MAX_ANCHORED_HEADS {
+            return Err("too many anchored namespaces".to_string());
+        }
+        let mut updated = self.heads.clone();
+        updated.insert(key, head.clone());
+        if let Some(path) = &self.path {
+            let bytes = serde_json::to_vec(&updated).map_err(|_| "head encode".to_string())?;
+            write_private(path, &bytes)
+                .map_err(|_| "anchored-head file is not writable".to_string())?;
+        }
+        self.heads = updated;
+        Ok(())
+    }
+
+    pub fn heads(&self) -> impl Iterator<Item = &NamespaceHead> {
+        self.heads.values()
+    }
+}
+
 pub struct CtxRuntime {
     pub store: ContextStore,
     pub sync: CtxSync,
@@ -145,6 +215,10 @@ pub struct CtxRuntime {
     pub api_allowed: Vec<NamespaceName>,
     pub local: NodeId,
     pub epochs: EpochFile,
+    pub anchored: AnchoredHeads,
+    /// Set when the audit log failed verification against an anchored head.
+    /// While set, every tool that writes or reads context refuses to run.
+    pub audit_fault: bool,
     pub anchors: AnchorLimiter,
     /// Latest anchor memory per namespace (the `parent` of the next one).
     pub last_anchor: BTreeMap<NamespaceName, darm_core::Hash32>,
@@ -316,7 +390,23 @@ impl CtxRuntime {
             None
         };
         let epochs = EpochFile::open(dir.as_ref().map(|d| d.join("epochs.json")))?;
+        let anchored = AnchoredHeads::open(dir.as_ref().map(|d| d.join("anchored-heads.json")))?;
+        let mut audit_fault = false;
+        for head in anchored.heads() {
+            if store.verify_audit_against_head(head).is_err() {
+                audit_fault = true;
+            }
+        }
+        if audit_fault {
+            return Err(
+                "the audit log does not match the last anchored head (edited or truncated); \
+                 restore the data directory or move it aside"
+                    .to_string(),
+            );
+        }
         Ok(Self {
+            anchored,
+            audit_fault,
             store,
             sync: CtxSync::new(sync_cfg, local),
             embedder,
@@ -332,6 +422,40 @@ impl CtxRuntime {
             peers: BTreeSet::new(),
             next_nonce: now_ms,
         })
+    }
+
+    /// Refuse to run while the audit log is known to be inconsistent.
+    pub fn ensure_audit_ok(&self) -> Result<(), PluginError> {
+        if self.audit_fault {
+            return Err(PluginError::internal(
+                "context audit log failed verification against its anchor",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check the audit log against every stored head, requiring that the
+    /// head is also anchored in the ledger view. Sets `audit_fault` on a
+    /// mismatch (fail closed) and says only which check failed.
+    pub fn verify_audit_anchors(&mut self, view: &dyn AnchorView) -> Result<(), &'static str> {
+        let mut result = Ok(());
+        for head in self.anchored.heads() {
+            if view.finalized_anchor(&head.ns, &head.id()).is_none() {
+                result = Err("an anchored head is missing from the ledger view");
+            } else if self.store.verify_audit_against_head(head).is_err() {
+                result = Err("the audit log does not match its anchored head");
+            }
+        }
+        if result.is_err() {
+            self.audit_fault = true;
+        }
+        result
+    }
+
+    /// Audit-log fill level for status output.
+    pub fn audit_fill(&self) -> (u64, bool, bool) {
+        let len = self.store.audit_len();
+        (len, len >= AUDIT_NEAR_CAP, len >= AUDIT_CAP)
     }
 
     /// Whether replication is active at all.

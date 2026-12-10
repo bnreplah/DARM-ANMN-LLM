@@ -1273,3 +1273,161 @@ fn agent_tool_calls_are_confined_to_their_grants_for_every_registry_tool() {
         );
     }
 }
+
+// ---- review R3: audit anchoring, cap status, vector scoping --------------
+
+fn reopen_config(dir: &std::path::Path) -> DarmConfig {
+    DarmConfig {
+        data_dir: Some(dir.to_path_buf()),
+        fabric: FabricConfig {
+            ctx_policy_file: Some(dir.join("policy.json")),
+            orch_grants_file: Some(dir.join("grants.json")),
+            ..FabricConfig::default()
+        },
+        ..DarmConfig::default()
+    }
+}
+
+#[test]
+fn a_truncated_or_edited_audit_log_is_refused_at_startup() {
+    let r = rig(&[], &["shared"], &[], None);
+    let f = r.fabric.clone();
+    put(&f, "shared", "one");
+    let ns = darm_context::NamespaceName::parse("shared").unwrap();
+    f.with_both(|n, rt| ctx_ops::anchor_namespace(n, rt, &ns, NOW))
+        .unwrap();
+    let Rig { fabric, _dir } = r;
+    drop(f);
+    drop(fabric);
+    let path = _dir.path().to_path_buf();
+    let id = NodeIdentity::from_secret_bytes(&[7; 32]).node_id();
+    // Untouched: opens.
+    drop(CtxRuntime::open(&reopen_config(&path), id, NOW).expect("clean log opens"));
+    let log = path.join("ctx").join("audit.log");
+    let original = std::fs::read(&log).unwrap();
+    // Tail truncation (a whole committed event removed).
+    let mut cut = original.clone();
+    cut.truncate(cut.len().saturating_sub(40));
+    std::fs::write(&log, &cut).unwrap();
+    let err = CtxRuntime::open(&reopen_config(&path), id, NOW)
+        .err()
+        .expect("truncation refused");
+    assert!(err.contains("audit log"), "{err}");
+    assert!(
+        !err.contains(path.to_str().unwrap()),
+        "no path in the error"
+    );
+    // A flipped byte in the last event.
+    let mut edited = original;
+    let last = edited.len() - 5;
+    edited[last] ^= 0x01;
+    std::fs::write(&log, &edited).unwrap();
+    assert!(CtxRuntime::open(&reopen_config(&path), id, NOW).is_err());
+}
+
+#[test]
+fn an_audit_fault_makes_context_tools_fail_closed() {
+    let r = rig(&[], &[], &[], None);
+    let f = &r.fabric;
+    f.with_ctx(|rt| {
+        rt.audit_fault = true;
+        Ok(())
+    })
+    .unwrap();
+    let res = f.with_both(|n, rt| {
+        ctx_ops::put(
+            rt,
+            n,
+            PutArgs {
+                namespace: "notes".into(),
+                content: Some("x".into()),
+                content_b64: None,
+                media: None,
+                name: None,
+                ttl_s: None,
+            },
+            NOW,
+        )
+    });
+    assert!(res.is_err());
+    let status = f.with_both(|n, rt| Ok(ctx_ops::status(rt, n))).unwrap();
+    assert_eq!(status["audit_fault"], true);
+}
+
+#[test]
+fn status_reports_the_audit_cap() {
+    let r = rig(&[], &[], &[], None);
+    let status = r
+        .fabric
+        .with_both(|n, rt| Ok(ctx_ops::status(rt, n)))
+        .unwrap();
+    assert_eq!(status["audit_cap"], 200_000);
+    assert_eq!(status["audit_near_cap"], false);
+    assert_eq!(status["audit_full"], false);
+    assert_eq!(status["audit_fault"], false);
+    assert_eq!(
+        crate::ctx_runtime::AUDIT_NEAR_CAP,
+        180_000,
+        "warn at 90 percent"
+    );
+}
+
+#[test]
+fn vector_tools_refuse_paths_outside_the_authorised_namespace() {
+    use crate::vector_ops::{CreateArgs, UpsertArgs};
+    let r = rig(&[], &[], &[], None);
+    let f = &r.fabric;
+    for ns in ["notes", "secret"] {
+        for collection in [ns.to_string(), format!("{ns}/c")] {
+            f.with_ctx(|rt| {
+                crate::vector_ops::create(
+                    rt,
+                    CreateArgs {
+                        collection: collection.clone(),
+                        spec: None,
+                    },
+                )
+            })
+            .unwrap();
+        }
+    }
+    // The scoping helper itself: a path under `secret` is not under `notes`.
+    let path = darm_vector::CollectionPath::parse("secret/c").unwrap();
+    let notes = darm_context::NamespaceName::parse("notes").unwrap();
+    assert!(crate::vector_ops::scoped(&path, &notes).is_err());
+    assert!(
+        crate::vector_ops::scoped(
+            &darm_vector::CollectionPath::parse("notes/c").unwrap(),
+            &notes
+        )
+        .is_ok()
+    );
+    // Writes land only where the collection says.
+    let mut text = BTreeMap::new();
+    text.insert("text".to_string(), "hello".to_string());
+    let up = f.with_ctx(|rt| {
+        crate::vector_ops::upsert(
+            rt,
+            UpsertArgs {
+                collection: "secret/c".into(),
+                key: "k".into(),
+                payload_ref: None,
+                attrs: BTreeMap::new(),
+                vectors: None,
+                text: BTreeMap::new(),
+            },
+        )
+    });
+    let _ = (up, text);
+    let counts = f
+        .with_ctx(|rt| {
+            Ok(rt
+                .store
+                .vectors()
+                .commitment(&darm_vector::CollectionPath::parse("notes/c").unwrap())
+                .map(|c| c.record_count)
+                .unwrap_or(0))
+        })
+        .unwrap();
+    assert_eq!(counts, 0, "a write to secret/c never touches notes/c");
+}

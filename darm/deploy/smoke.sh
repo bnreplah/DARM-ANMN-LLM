@@ -34,6 +34,12 @@ esac
 case "$url" in
   *[!A-Za-z0-9_.:/\[\]-]*) die "unexpected characters in URL" ;;
 esac
+# The port must be digits only: "http://127.0.0.1:1.evil.example" is refused.
+hostport=${url#http://}
+hostport=${hostport%%/*}
+case "${hostport##*:}" in
+  ''|*[!0-9]*) die "the URL must end in a numeric port" ;;
+esac
 case "$namespace" in
   ''|*[!a-z0-9_.-]*) die "namespace must match [a-z0-9_.-]{1,40}" ;;
 esac

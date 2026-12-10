@@ -111,6 +111,18 @@ fn path_and_ns(collection: &str) -> Result<(CollectionPath, NamespaceName), Plug
     Ok((path, ns))
 }
 
+/// SECURITY: the store hands out one handle to every namespace's collections
+/// once a single namespace is authorised. Every vector tool therefore passes
+/// its path through here: the collection must live under exactly the
+/// namespace that was authorised, or the call is refused.
+pub(crate) fn scoped(path: &CollectionPath, ns: &NamespaceName) -> Result<(), PluginError> {
+    if path.segments().next() == Some(ns.as_str()) {
+        Ok(())
+    } else {
+        Err(bad("collection is outside the authorised namespace"))
+    }
+}
+
 fn to_bytes(value: &Value) -> Result<Vec<u8>, PluginError> {
     let bytes = serde_json::to_vec(value).map_err(|_| bad("not JSON"))?;
     if bytes.len() > MAX_JSON_BYTES
@@ -128,6 +140,8 @@ pub fn create(rt: &mut CtxRuntime, args: CreateArgs) -> Result<Value, PluginErro
             .map_err(|_| bad("spec is not a valid collection spec"))?,
         None => CollectionSpec::default(),
     };
+    rt.ensure_audit_ok()?;
+    scoped(&path, &ns)?;
     let db = rt
         .store
         .vectors_mut(&Principal::Operator, &ns)
@@ -169,6 +183,8 @@ pub fn upsert(rt: &mut CtxRuntime, args: UpsertArgs) -> Result<Value, PluginErro
     let body_json =
         json!({"key": args.key, "payload": payload, "attrs": args.attrs, "vectors": vectors});
     let body = RecordBody::from_json(&to_bytes(&body_json)?).map_err(vec_err)?;
+    rt.ensure_audit_ok()?;
+    scoped(&path, &ns)?;
     let db = rt
         .store
         .vectors_mut(&Principal::Operator, &ns)
@@ -183,6 +199,7 @@ pub fn search(rt: &CtxRuntime, args: SearchArgs) -> Result<Value, PluginError> {
         .policy()
         .check(&Principal::Operator, &ns, Op::Read, 0)
         .map_err(ctx_err)?;
+    scoped(&path, &ns)?;
     let k = args.k.unwrap_or(5).clamp(1, 20);
     let (hits, audit) = overlay_search(
         rt.store.vectors(),
@@ -211,6 +228,8 @@ pub fn search(rt: &CtxRuntime, args: SearchArgs) -> Result<Value, PluginError> {
 
 pub fn remove(rt: &mut CtxRuntime, args: RemoveArgs) -> Result<Value, PluginError> {
     let (path, ns) = path_and_ns(&args.collection)?;
+    rt.ensure_audit_ok()?;
+    scoped(&path, &ns)?;
     let db = rt
         .store
         .vectors_mut(&Principal::Operator, &ns)
@@ -225,6 +244,7 @@ pub fn commit(rt: &CtxRuntime, args: &CommitArgs) -> Result<(Value, NamespaceNam
         .policy()
         .check(&Principal::Operator, &ns, Op::Read, 0)
         .map_err(ctx_err)?;
+    scoped(&path, &ns)?;
     let c = rt.store.vectors().commitment(&path).map_err(vec_err)?;
     Ok((
         json!({

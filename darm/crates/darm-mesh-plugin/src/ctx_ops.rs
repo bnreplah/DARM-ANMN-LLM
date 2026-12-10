@@ -175,6 +175,7 @@ pub fn put(
     args: PutArgs,
     now_ms: u64,
 ) -> Result<Value, PluginError> {
+    rt.ensure_audit_ok()?;
     let ns = parse_ns(&args.namespace)?;
     let (bytes, default_media) = match (args.content, args.content_b64) {
         (Some(text), None) => (text.into_bytes(), "text/plain"),
@@ -212,6 +213,7 @@ pub fn put(
 
 /// `darm_context_resolve`.
 pub fn resolve(rt: &mut CtxRuntime, args: ResolveArgs, now_ms: u64) -> Result<Value, PluginError> {
+    rt.ensure_audit_ok()?;
     let ns = parse_ns(&args.namespace)?;
     let reference = parse_ref(&args.reference)?;
     let cap = args
@@ -289,6 +291,7 @@ pub fn list(rt: &mut CtxRuntime, args: ListArgs) -> Result<Value, PluginError> {
 
 /// `darm_context_forget`.
 pub fn forget(rt: &mut CtxRuntime, args: ForgetArgs, now_ms: u64) -> Result<Value, PluginError> {
+    rt.ensure_audit_ok()?;
     let ns = parse_ns(&args.namespace)?;
     let reference = parse_ref(&args.reference)?;
     let removed = rt
@@ -305,6 +308,7 @@ pub fn ingest(
     args: IngestArgs,
     now_ms: u64,
 ) -> Result<Value, PluginError> {
+    rt.ensure_audit_ok()?;
     let ns = parse_ns(&args.namespace)?;
     // Bound the work before the store validates in depth (the store enforces
     // the exact per-field limits; these only stop oversized requests early).
@@ -405,6 +409,7 @@ pub fn run_query(
 
 /// `darm_context_query`.
 pub fn query(rt: &mut CtxRuntime, args: QueryArgs, now_ms: u64) -> Result<Value, PluginError> {
+    rt.ensure_audit_ok()?;
     let bytes = serde_json::to_vec(&args.profile).map_err(|_| bad("profile is not JSON"))?;
     let profile =
         QueryProfile::from_json(&bytes).map_err(|_| bad("profile is not a valid query profile"))?;
@@ -466,6 +471,7 @@ pub fn anchor_namespace(
     ns: &darm_context::NamespaceName,
     now_ms: u64,
 ) -> Result<Anchored, PluginError> {
+    rt.ensure_audit_ok()?;
     rt.store
         .policy()
         .check(&operator(), ns, Op::Anchor, 0)
@@ -487,6 +493,9 @@ pub fn anchor_namespace(
         head.cortex_epoch = checkpoint.epoch;
     }
     let signed = SignedHead::sign(node.identity(), head).map_err(ctx_err)?;
+    rt.anchored
+        .record(&signed.head)
+        .map_err(|_| PluginError::internal("cannot persist the anchored head"))?;
     let parent = rt.last_anchor.get(ns).copied();
     let record = anchor_record(&signed, parent, now_ms).map_err(ctx_err)?;
     let (memory, outbound) = node
@@ -517,6 +526,10 @@ pub fn status(rt: &CtxRuntime, _node: &DarmNode) -> Value {
         "sync": rt.sync_enabled(),
         "peers": rt.peers.len(),
         "audit_length": rt.store.audit_len(),
+        "audit_cap": crate::ctx_runtime::AUDIT_CAP,
+        "audit_near_cap": rt.audit_fill().1,
+        "audit_full": rt.audit_fill().2,
+        "audit_fault": rt.audit_fault,
         "audit_head": rt.store.audit_head().to_hex(),
         "cortex_namespaces": rt.cortexes.len(),
         "api_namespaces": rt.api_allowed.iter().map(|n| n.as_str()).collect::<Vec<_>>(),
