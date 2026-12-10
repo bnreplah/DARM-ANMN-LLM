@@ -33,6 +33,8 @@ pub mod anchor_view;
 pub mod ctx_glue;
 pub mod ctx_ops;
 pub mod ctx_runtime;
+pub mod cortex_ops;
+pub mod vector_ops;
 pub mod governance_ops;
 pub mod node;
 pub mod ops;

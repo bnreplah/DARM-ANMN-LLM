@@ -53,6 +53,10 @@ For a fixed `(profile, catalog root, epoch)` the result is exactly reproducible 
 
 Per-namespace limits are obtained by running one `Cortex` per namespace (the caps are per `Cortex`). There is no separate namespace-wide milli budget (see report).
 
+## Namespace binding (cross-namespace replay)
+
+`DeltaBatch` and `SignedObservation` carry a 32-byte `namespace` inside the signed bytes (`SignedObservation::sign` takes it). A `Cortex` is bound to one namespace with `Cortex::with_namespace` (default all zero) and rejects any record whose namespace differs, before merging anything. Reason: without it, a validly signed batch or observation made for one namespace could be replayed into another namespace's cortex, where the same identity may have reputation, and move pathways the signer never meant to touch. Because the namespace is covered by the signature it cannot be rewritten in transit. `export_local` stamps the cortex's own namespace.
+
 ## Unsolved
 
 - A reputable origin can move an edge up to the caps every epoch for as long as it stays reputable. A patient identity that earns reputation and then abuses it is not detected, only bounded and attributable.
