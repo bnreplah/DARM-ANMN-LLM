@@ -71,6 +71,20 @@ pub const PROGRESS_LINES: [&str; 4] = [
 
 pub type SharedNode = Arc<Mutex<DarmNode>>;
 
+/// Open the context runtime and verify its audit log against the stored
+/// heads AND the node's finalized ledger anchors. Any failure refuses to
+/// start; messages never contain a path.
+pub(crate) fn open_fabric(
+    config: &DarmConfig,
+    node: &DarmNode,
+) -> Result<ctx_runtime::CtxRuntime, String> {
+    let mut runtime = ctx_runtime::CtxRuntime::open(config, node.node_id(), now_ms())?;
+    runtime
+        .verify_audit_anchors(&anchor_view::NodeAnchorView::new(node))
+        .map_err(str::to_string)?;
+    Ok(runtime)
+}
+
 /// All fabric tool manifests that the configuration enables.
 pub fn fabric_manifest_entries(cfg: &config::FabricConfig) -> Vec<mesh_llm_plugin::ManifestEntry> {
     let mut entries = Vec::new();
@@ -136,7 +150,7 @@ async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
     let node = DarmNode::open(config, now_ms())?;
     tracing::info!(node_id = %node.node_id(), chain = %node.ledger().config().name, "DARM-ANN node ready");
     let ctx = if fabric_config.fabric.ctx {
-        let runtime = ctx_runtime::CtxRuntime::open(&fabric_config, node.node_id(), now_ms())
+        let runtime = open_fabric(&fabric_config, &node)
             .map_err(|reason| anyhow::anyhow!("context fabric could not start: {reason}"))?;
         Some(Arc::new(Mutex::new(runtime)))
     } else {

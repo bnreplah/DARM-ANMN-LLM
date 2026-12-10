@@ -131,3 +131,6 @@ jobs:
           persist-credentials: false
       - run: bash -n darm/ann/scripts/*.sh
       - run: shellcheck darm/ann/scripts/*.sh
+      - run: bash -n darm/deploy/*.sh darm/deploy/tests/*.sh darm/scripts/*.sh
+      - run: shellcheck darm/deploy/*.sh darm/deploy/tests/*.sh darm/scripts/*.sh
+      - run: bash darm/deploy/tests/preset_lint.sh

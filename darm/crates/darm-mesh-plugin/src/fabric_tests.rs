@@ -1431,3 +1431,47 @@ fn vector_tools_refuse_paths_outside_the_authorised_namespace() {
         .unwrap();
     assert_eq!(counts, 0, "a write to secret/c never touches notes/c");
 }
+
+#[test]
+fn startup_verifies_the_audit_log_against_head_and_ledger() {
+    let r = rig(&[], &["shared"], &[], None);
+    let f = r.fabric.clone();
+    put(&f, "shared", "one");
+    let ns = darm_context::NamespaceName::parse("shared").unwrap();
+    f.with_both(|n, rt| ctx_ops::anchor_namespace(n, rt, &ns, NOW))
+        .unwrap();
+    let node = Arc::clone(&f.node);
+    drop(f);
+    let Rig { fabric, _dir } = r;
+    drop(fabric);
+    let path = _dir.path().to_path_buf();
+    let config = reopen_config(&path);
+    let with_node = |config: &DarmConfig| {
+        let guard = node.lock().unwrap();
+        crate::open_fabric(config, &guard).map(|_| ())
+    };
+    // Same node (anchor in its ledger/memory): startup succeeds.
+    let ok = with_node(&config);
+    assert!(ok.is_ok(), "clean log and present anchor: {:?}", ok.err());
+    // A fresh node that does not hold the anchor refuses to start.
+    let fresh = DarmNode::ephemeral(
+        config.clone(),
+        NodeIdentity::from_secret_bytes(&[7; 32]),
+        NOW,
+    )
+    .unwrap();
+    let err = crate::open_fabric(&config, &fresh)
+        .err()
+        .expect("missing anchor refused");
+    assert!(!err.contains(path.to_str().unwrap()), "{err}");
+    // Tampered log (edit last byte / truncate tail): refused.
+    let log = path.join("ctx").join("audit.log");
+    let original = std::fs::read(&log).unwrap();
+    let mut edited = original.clone();
+    let last = edited.len() - 5;
+    edited[last] ^= 1;
+    std::fs::write(&log, &edited).unwrap();
+    assert!(with_node(&config).is_err());
+    std::fs::write(&log, &original[..original.len() - 40]).unwrap();
+    assert!(with_node(&config).is_err());
+}
