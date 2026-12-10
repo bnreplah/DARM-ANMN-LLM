@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 #[derive(Debug, Deserialize, JsonSchema, Default)]
 pub struct CortexStatusArgs {}
 
-const DESC: &str = "Learned pathway graph status per namespace (epoch, edges, nodes); counters are not persisted";
+const DESC: &str =
+    "Learned pathway graph status per namespace (epoch, edges, nodes); counters are not persisted";
 
 pub fn manifest_entries() -> Vec<ManifestEntry> {
     vec![operation::<CortexStatusArgs>("darm_cortex_status", DESC).into()]

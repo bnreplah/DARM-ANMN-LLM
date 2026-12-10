@@ -317,7 +317,10 @@ impl FabricConfig {
         let d = Self::default();
         let ctx_api_namespaces = name_list(get, "DARM_CTX_API_NAMESPACES", 16)?;
         if let Some(bad) = ctx_api_namespaces.iter().find(|n| !valid_ns(n)) {
-            return Err(reject("DARM_CTX_API_NAMESPACES", &format!("invalid namespace {bad:?}")));
+            return Err(reject(
+                "DARM_CTX_API_NAMESPACES",
+                &format!("invalid namespace {bad:?}"),
+            ));
         }
         let scribe = get("DARM_CTX_SCRIBE_NAMESPACE")
             .map(|v| v.trim().to_string())
@@ -332,27 +335,66 @@ impl FabricConfig {
             Some(_) => return Err(reject("DARM_CTX_SYNC", "must be off|mesh")),
         };
         let tools = name_list(get, "DARM_ORCH_TOOLS_APPROVAL", 32)?;
-        if tools.iter().any(|t| !darm_orchestrator::policy::tool_name_ok(t)) {
+        if tools
+            .iter()
+            .any(|t| !darm_orchestrator::policy::tool_name_ok(t))
+        {
             return Err(reject("DARM_ORCH_TOOLS_APPROVAL", "invalid tool name"));
         }
-        let path = |key: &str| get(key).map(|v| PathBuf::from(v.trim())).filter(|p| !p.as_os_str().is_empty());
+        let path = |key: &str| {
+            get(key)
+                .map(|v| PathBuf::from(v.trim()))
+                .filter(|p| !p.as_os_str().is_empty())
+        };
         Ok(Self {
             ctx: strict_flag(get, "DARM_CTX", d.ctx)?,
-            ctx_max_blob_bytes: strict_num(get, "DARM_CTX_MAX_BLOB_BYTES", d.ctx_max_blob_bytes, 1..=16 * 1024 * 1024)?,
-            ctx_max_total_mb: strict_num(get, "DARM_CTX_MAX_TOTAL_MB", d.ctx_max_total_mb, 1..=65_536)?,
+            ctx_max_blob_bytes: strict_num(
+                get,
+                "DARM_CTX_MAX_BLOB_BYTES",
+                d.ctx_max_blob_bytes,
+                1..=16 * 1024 * 1024,
+            )?,
+            ctx_max_total_mb: strict_num(
+                get,
+                "DARM_CTX_MAX_TOTAL_MB",
+                d.ctx_max_total_mb,
+                1..=65_536,
+            )?,
             ctx_policy_file: path("DARM_CTX_POLICY_FILE"),
             ctx_api_namespaces,
-            ctx_replicas: strict_num(get, "DARM_CTX_REPLICAS", u64::from(d.ctx_replicas), 1..=5)? as u8,
+            ctx_replicas: strict_num(get, "DARM_CTX_REPLICAS", u64::from(d.ctx_replicas), 1..=5)?
+                as u8,
             ctx_sync: sync,
-            ctx_anchor_interval_s: strict_num(get, "DARM_CTX_ANCHOR_INTERVAL_S", d.ctx_anchor_interval_s, 30..=86_400)?,
-            ctx_budget_chars: strict_num(get, "DARM_CTX_BUDGET_CHARS", d.ctx_budget_chars as u64, 0..=200_000)? as usize,
+            ctx_anchor_interval_s: strict_num(
+                get,
+                "DARM_CTX_ANCHOR_INTERVAL_S",
+                d.ctx_anchor_interval_s,
+                30..=86_400,
+            )?,
+            ctx_budget_chars: strict_num(
+                get,
+                "DARM_CTX_BUDGET_CHARS",
+                d.ctx_budget_chars as u64,
+                0..=200_000,
+            )? as usize,
             ctx_scribe_namespace: scribe,
-            vector_max_records: strict_num(get, "DARM_VECTOR_MAX_RECORDS", d.vector_max_records, 1..=1_000_000)?,
+            vector_max_records: strict_num(
+                get,
+                "DARM_VECTOR_MAX_RECORDS",
+                d.vector_max_records,
+                1..=1_000_000,
+            )?,
             vector_max_mb: strict_num(get, "DARM_VECTOR_MAX_MB", d.vector_max_mb, 1..=4096)?,
             cortex: strict_flag(get, "DARM_CORTEX", d.cortex)?,
             orch: strict_flag(get, "DARM_ORCH", d.orch)?,
-            orch_max_runs: strict_num(get, "DARM_ORCH_MAX_RUNS", d.orch_max_runs as u64, 1..=8)? as usize,
-            orch_concurrency: strict_num(get, "DARM_ORCH_CONCURRENCY", d.orch_concurrency as u64, 1..=8)? as usize,
+            orch_max_runs: strict_num(get, "DARM_ORCH_MAX_RUNS", d.orch_max_runs as u64, 1..=8)?
+                as usize,
+            orch_concurrency: strict_num(
+                get,
+                "DARM_ORCH_CONCURRENCY",
+                d.orch_concurrency as u64,
+                1..=8,
+            )? as usize,
             orch_grants_file: path("DARM_ORCH_GRANTS_FILE"),
             orch_tools_approval: tools,
         })
@@ -641,7 +683,10 @@ mod tests {
     fn fabric_defaults_are_safe() {
         let c = FabricConfig::from_lookup(&lookup(&[])).unwrap();
         assert_eq!(c, FabricConfig::default());
-        assert!(c.ctx_api_namespaces.is_empty(), "no namespace exposed to API callers");
+        assert!(
+            c.ctx_api_namespaces.is_empty(),
+            "no namespace exposed to API callers"
+        );
         assert!(c.ctx_scribe_namespace.is_none(), "scribe is opt-in");
         assert!(c.ctx_policy_file.is_none());
         assert_eq!(c.ctx_sync, CtxSyncMode::Auto);

@@ -14,6 +14,7 @@
 //! which is removed before the request reaches any concrete model:
 //! `{"darm": {"recall": true, "remember": true, "namespace": "team-a", "top_k": 5, "tier": "tiny"}}`.
 
+use crate::ctx_runtime::{SharedCtx, lock_ctx};
 use crate::node::DarmNode;
 use crate::wire::Outbound;
 use darm_core::time::now_ms;
@@ -94,6 +95,9 @@ pub fn take_options(
     }
     let namespace = match extension.get("namespace") {
         None | Some(Value::Null) => "default".to_string(),
+        Some(Value::String(ns)) if crate::ctx_glue::is_reserved_namespace(ns) => {
+            return Err("darm.namespace `_ctx` is reserved for context anchors".into());
+        }
         Some(Value::String(ns)) if !ns.is_empty() && ns.len() <= 40 => ns.clone(),
         Some(_) => return Err("darm.namespace must be a 1..=40 character string".into()),
     };
@@ -454,27 +458,244 @@ fn learn(
     )
 }
 
-/// Run one turn. `infer` performs host inference (injected for tests).
+/// Run one turn without the context fabric (see [`handle_with`]).
 pub async fn handle<F, Fut>(
+    invocation: VirtualModelInvocation,
+    node: SharedNode,
+    infer: F,
+) -> (VirtualModelResponse, Vec<Outbound>)
+where
+    F: FnMut(HostInferenceRequest) -> Fut,
+    Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
+{
+    handle_with(invocation, node, None, infer).await
+}
+
+/// Context options of a turn: `{"darm": {"ctx": ["ns"], "ctx_required": false}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CtxOptions {
+    pub namespaces: Vec<String>,
+    pub required: bool,
+}
+
+/// Read (without removing) the context options of a request.
+pub fn peek_ctx_options(request: &Value) -> Result<CtxOptions, String> {
+    let Some(extension) = request.get("darm").filter(|v| v.is_object()) else {
+        return Ok(CtxOptions::default());
+    };
+    let namespaces = match extension.get("ctx") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= 8 => items
+            .iter()
+            .map(|item| match item.as_str() {
+                Some(name) if darm_context::NamespaceName::parse(name).is_ok() => {
+                    Ok(name.to_string())
+                }
+                _ => Err("darm.ctx must list valid namespace names (never _ctx)".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("darm.ctx must be an array of at most 8 namespaces".into()),
+    };
+    let required = match extension.get("ctx_required") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("darm.ctx_required must be a boolean".into()),
+    };
+    Ok(CtxOptions {
+        namespaces,
+        required,
+    })
+}
+
+fn is_local(candidate: &VirtualModelCandidate, mesh_peer: Option<&str>) -> bool {
+    match candidate.target_node_id.as_deref() {
+        None | Some("") => true,
+        Some(target) => mesh_peer == Some(target),
+    }
+}
+
+/// Expand `darm://ctx/` references in `user` messages only. Returns the
+/// `x-darm-ctx` header value. Fails closed: an unauthorised namespace is
+/// 403, an unresolved reference with `ctx_required` is 424, and namespaces
+/// that forbid remote inference restrict the turn to local models.
+fn expand_ctx_phase(
+    request: &mut Value,
+    candidates: &mut Vec<VirtualModelCandidate>,
+    node: &SharedNode,
+    ctx: &SharedCtx,
+    opts: &CtxOptions,
+) -> Result<String, VirtualModelResponse> {
+    let mesh_peer = lock(node).compute.mesh_peer.clone();
+    let mut rt = lock_ctx(ctx).map_err(|_| error_response(500, "context state is unavailable"))?;
+    let names: Vec<darm_context::NamespaceName> = opts
+        .namespaces
+        .iter()
+        .filter_map(|n| darm_context::NamespaceName::parse(n).ok())
+        .collect();
+    if names.iter().any(|n| !rt.api_allowed.contains(n)) {
+        return Err(error_response(
+            403,
+            "a requested context namespace is not available to API callers",
+        ));
+    }
+    let local_only = names
+        .iter()
+        .any(|n| !rt.store.policy().policy(n).remote_inference);
+    if local_only {
+        candidates.retain(|c| is_local(c, mesh_peer.as_deref()));
+        if candidates.is_empty() {
+            return Err(error_response(
+                403,
+                "the requested context may not be sent to a remote model",
+            ));
+        }
+    }
+    let remote = !local_only
+        && candidates
+            .iter()
+            .any(|c| !is_local(c, mesh_peer.as_deref()));
+    let who = darm_context::Principal::Api {
+        allowed: names.clone(),
+    };
+    let mut expand = darm_context::ExpandOptions {
+        namespaces: names,
+        budget_chars: rt.cfg.ctx_budget_chars,
+        max_refs: rt.store.limits().max_refs_per_turn,
+        remote_inference: remote,
+        require_all: opts.required,
+    };
+    let mut total = darm_context::ExpandReport::default();
+    let now = now_ms();
+    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
+        return Ok(String::new());
+    };
+    for message in messages
+        .iter_mut()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    {
+        let Some(content) = message.get_mut("content") else {
+            continue;
+        };
+        let slots: Vec<&mut Value> = match content {
+            Value::String(_) => vec![content],
+            Value::Array(parts) => parts.iter_mut().filter_map(|p| p.get_mut("text")).collect(),
+            _ => Vec::new(),
+        };
+        for slot in slots {
+            let Some(text) = slot.as_str() else { continue };
+            let (expanded, report) =
+                darm_context::expand_text(text, &mut rt.store, &who, &expand, now);
+            total.found += report.found;
+            total.resolved += report.resolved;
+            total.denied += report.denied;
+            total.missing.extend(report.missing);
+            total.failed |= report.failed;
+            expand.max_refs = expand.max_refs.saturating_sub(report.found);
+            expand.budget_chars = expand.budget_chars.saturating_sub(
+                expanded
+                    .chars()
+                    .count()
+                    .saturating_sub(text.chars().count()),
+            );
+            *slot = Value::String(expanded);
+        }
+    }
+    if total.failed {
+        let code = if total.denied > 0 { 403 } else { 424 };
+        return Err(error_response(code, "required context is unavailable"));
+    }
+    Ok(format!(
+        "found={};resolved={};denied={};missing={}",
+        total.found,
+        total.resolved,
+        total.denied,
+        total.missing.len()
+    ))
+}
+
+/// Archive a finished exchange in the configured scribe namespace. Best
+/// effort and model-free; never fails the turn.
+fn scribe_exchange(ctx: &SharedCtx, user: &str, answer: &str) {
+    let Ok(mut rt) = lock_ctx(ctx) else { return };
+    let Some(name) = rt.cfg.ctx_scribe_namespace.clone() else {
+        return;
+    };
+    let Ok(ns) = darm_context::NamespaceName::parse(&name) else {
+        return;
+    };
+    let now = now_ms();
+    let draft = darm_context::SegmentDraft {
+        text: format!(
+            "User: {}\nAssistant: {}",
+            truncate_chars(user, 4_000),
+            truncate_chars(answer, 8_000)
+        ),
+        start_ms: now,
+        participants: vec!["assistant".into(), "user".into()],
+        summary: String::new(),
+        concepts: Vec::new(),
+        affect: None,
+    };
+    let local = rt.local;
+    if let Err(error) =
+        rt.store
+            .scribe_ingest(&darm_context::Principal::Operator, &ns, draft, local, now)
+    {
+        tracing::debug!(%error, "darm scribe skipped");
+    }
+}
+
+fn truncate_chars(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+/// Run one turn. `infer` performs host inference (injected for tests).
+/// With a context runtime, `darm.ctx` references are expanded before the
+/// model sees the prompt (phase 1b), and a successful exchange is archived
+/// when a scribe namespace is configured.
+pub async fn handle_with<F, Fut>(
     mut invocation: VirtualModelInvocation,
     node: SharedNode,
+    ctx: Option<SharedCtx>,
     mut infer: F,
 ) -> (VirtualModelResponse, Vec<Outbound>)
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
+    let ctx_opts = match peek_ctx_options(&invocation.request) {
+        Ok(o) => o,
+        Err(message) => return (error_response(400, &message), Vec::new()),
+    };
     let prepared = match prepare(&mut invocation.request, &node) {
         Ok(prepared) => prepared,
         Err(response) => return (response, Vec::new()),
     };
+    // The query (and what gets remembered) is the user's text as written:
+    // references, never their expansion.
     let query = last_user_text(&invocation.request);
+    let mut candidates = std::mem::take(&mut invocation.candidates);
+    let mut ctx_header = None;
+    if !ctx_opts.namespaces.is_empty() {
+        let Some(ctx_ref) = &ctx else {
+            return (
+                error_response(400, "the context fabric is disabled (DARM_CTX=off)"),
+                Vec::new(),
+            );
+        };
+        match expand_ctx_phase(
+            &mut invocation.request,
+            &mut candidates,
+            &node,
+            ctx_ref,
+            &ctx_opts,
+        ) {
+            Ok(header) => ctx_header = Some(header),
+            Err(response) => return (response, Vec::new()),
+        }
+    }
     let recalled = recall_into(&mut invocation.request, query.as_deref(), &node, &prepared);
-    let candidates = eligible(
-        &invocation.request,
-        std::mem::take(&mut invocation.candidates),
-        prepared.options.tier,
-    );
+    let candidates = eligible(&invocation.request, candidates, prepared.options.tier);
     if candidates.is_empty() {
         return (
             error_response(503, "no concrete model can serve this request"),
@@ -493,7 +714,21 @@ where
         }
     }
     match routed {
-        Ok(routed) => learn(&node, routed, query.as_deref(), &recalled, &prepared),
+        Ok(routed) => {
+            let (mut response, outbound) =
+                learn(&node, routed, query.as_deref(), &recalled, &prepared);
+            if let Some(header) = ctx_header {
+                response.headers.push(("x-darm-ctx".into(), header));
+            }
+            if let (Some(ctx), Some(user), Some(answer)) =
+                (&ctx, &query, assistant_text(&response.body))
+                && prepared.options.remember
+                && (200..300).contains(&response.status_code)
+            {
+                scribe_exchange(ctx, user, &answer);
+            }
+            (response, outbound)
+        }
         Err(mut failure) => {
             failure.event_stream = prepared.requested_stream && failure.status_code < 400;
             (failure, Vec::new())

@@ -8,6 +8,23 @@ use darm_core::Hash32;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// References travel in plans as `darm://ctx/<hash>[#range]` strings.
+mod refstr {
+    use darm_context::ContextRef;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::str::FromStr;
+
+    pub fn serialize<S: Serializer>(value: &ContextRef, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ContextRef, D::Error> {
+        let text = String::deserialize(d)?;
+        ContextRef::from_str(&text)
+            .map_err(|_| serde::de::Error::custom("malformed darm://ctx reference"))
+    }
+}
+
 /// `[a-z0-9_-]{1,32}`
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -78,8 +95,13 @@ pub struct RouteHint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum Source {
-    Ref { r#ref: ContextRef },
-    Task { task: TaskId },
+    Ref {
+        #[serde(with = "refstr")]
+        r#ref: ContextRef,
+    },
+    Task {
+        task: TaskId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +115,7 @@ pub struct Input {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptSpec {
+    #[serde(with = "refstr")]
     pub template: ContextRef,
     #[serde(default)]
     pub inputs: Vec<Input>,
@@ -127,6 +150,7 @@ pub enum TaskKind {
     },
     /// Index content into the memory (scribe role).
     Scribe {
+        #[serde(with = "refstr")]
         source: ContextRef,
         namespace: String,
     },

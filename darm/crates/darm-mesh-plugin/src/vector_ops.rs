@@ -6,9 +6,12 @@ use crate::ctx_glue::{Fabric, bad, ctx_err, parse_ns};
 use crate::ctx_ops::anchor_namespace;
 use crate::ctx_runtime::CtxRuntime;
 use darm_context::{NamespaceName, Op, Principal};
-use darm_core::Hash32;
-use darm_vector::{CollectionPath, CollectionSpec, RecordBody, VectorError, VectorValue, overlay_search};
-use mesh_llm_plugin::{ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation};
+use darm_vector::{
+    CollectionPath, CollectionSpec, RecordBody, VectorError, VectorValue, overlay_search,
+};
+use mesh_llm_plugin::{
+    ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -108,7 +111,9 @@ fn path_and_ns(collection: &str) -> Result<(CollectionPath, NamespaceName), Plug
 
 fn to_bytes(value: &Value) -> Result<Vec<u8>, PluginError> {
     let bytes = serde_json::to_vec(value).map_err(|_| bad("not JSON"))?;
-    if bytes.len() > MAX_JSON_BYTES || !darm_orchestrator::jsonguard::is_bounded(&bytes, MAX_JSON_BYTES) {
+    if bytes.len() > MAX_JSON_BYTES
+        || !darm_orchestrator::jsonguard::is_bounded(&bytes, MAX_JSON_BYTES)
+    {
         return Err(bad("JSON is too large or too deep"));
     }
     Ok(bytes)
@@ -117,10 +122,14 @@ fn to_bytes(value: &Value) -> Result<Vec<u8>, PluginError> {
 pub fn create(rt: &mut CtxRuntime, args: CreateArgs) -> Result<Value, PluginError> {
     let (path, ns) = path_and_ns(&args.collection)?;
     let spec: CollectionSpec = match args.spec {
-        Some(v) => serde_json::from_slice(&to_bytes(&v)?).map_err(|_| bad("spec is not a valid collection spec"))?,
+        Some(v) => serde_json::from_slice(&to_bytes(&v)?)
+            .map_err(|_| bad("spec is not a valid collection spec"))?,
         None => CollectionSpec::default(),
     };
-    let db = rt.store.vectors_mut(&Principal::Operator, &ns).map_err(ctx_err)?;
+    let db = rt
+        .store
+        .vectors_mut(&Principal::Operator, &ns)
+        .map_err(ctx_err)?;
     db.create_collection(&path, spec).map_err(vec_err)?;
     let effective = db.effective_spec(&path).map_err(vec_err)?;
     Ok(json!({"collection": path.as_str(), "spaces": effective.spaces.keys().collect::<Vec<_>>()}))
@@ -137,7 +146,10 @@ pub fn upsert(rt: &mut CtxRuntime, args: UpsertArgs) -> Result<Value, PluginErro
     for (space, text) in &args.text {
         let dim = embedder.dimensions();
         let vector = darm_vector::embed_checked(embedder.as_ref(), text, dim).map_err(vec_err)?;
-        vectors.insert(space.clone(), serde_json::to_value(VectorValue::Dense(vector)).map_err(|_| bad("vector"))?);
+        vectors.insert(
+            space.clone(),
+            serde_json::to_value(VectorValue::Dense(vector)).map_err(|_| bad("vector"))?,
+        );
     }
     let payload = match &args.payload_ref {
         Some(r) => Some(
@@ -149,9 +161,13 @@ pub fn upsert(rt: &mut CtxRuntime, args: UpsertArgs) -> Result<Value, PluginErro
         ),
         None => None,
     };
-    let body_json = json!({"key": args.key, "payload": payload, "attrs": args.attrs, "vectors": vectors});
+    let body_json =
+        json!({"key": args.key, "payload": payload, "attrs": args.attrs, "vectors": vectors});
     let body = RecordBody::from_json(&to_bytes(&body_json)?).map_err(vec_err)?;
-    let db = rt.store.vectors_mut(&Principal::Operator, &ns).map_err(ctx_err)?;
+    let db = rt
+        .store
+        .vectors_mut(&Principal::Operator, &ns)
+        .map_err(ctx_err)?;
     let outcome = db.upsert(&path, body).map_err(vec_err)?;
     Ok(json!({"id": outcome.id.0.to_hex(), "replaced": outcome.replaced.map(|r| r.0.to_hex())}))
 }
@@ -190,7 +206,10 @@ pub fn search(rt: &CtxRuntime, args: SearchArgs) -> Result<Value, PluginError> {
 
 pub fn remove(rt: &mut CtxRuntime, args: RemoveArgs) -> Result<Value, PluginError> {
     let (path, ns) = path_and_ns(&args.collection)?;
-    let db = rt.store.vectors_mut(&Principal::Operator, &ns).map_err(ctx_err)?;
+    let db = rt
+        .store
+        .vectors_mut(&Principal::Operator, &ns)
+        .map_err(ctx_err)?;
     let removed = db.remove(&path, &args.key).map_err(vec_err)?;
     Ok(json!({"removed": removed.is_some()}))
 }
@@ -233,11 +252,16 @@ pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
             );
         }};
     }
-    tool!("darm_vector_create", D_CREATE, CreateArgs, |f, a| f.with_ctx(|rt| create(rt, a)));
-    tool!("darm_vector_upsert", D_UPSERT, UpsertArgs, |f, a| f.with_ctx(|rt| upsert(rt, a)));
-    tool!("darm_vector_search", D_SEARCH, SearchArgs, |f, a| f.with_ctx(|rt| search(rt, a)));
-    tool!("darm_vector_remove", D_REMOVE, RemoveArgs, |f, a| f.with_ctx(|rt| remove(rt, a)));
-    tool!("darm_vector_status", D_STATUS, VectorStatusArgs, |f, _a| f.with_ctx(|rt| Ok(status(rt))));
+    tool!("darm_vector_create", D_CREATE, CreateArgs, |f, a| f
+        .with_ctx(|rt| create(rt, a)));
+    tool!("darm_vector_upsert", D_UPSERT, UpsertArgs, |f, a| f
+        .with_ctx(|rt| upsert(rt, a)));
+    tool!("darm_vector_search", D_SEARCH, SearchArgs, |f, a| f
+        .with_ctx(|rt| search(rt, a)));
+    tool!("darm_vector_remove", D_REMOVE, RemoveArgs, |f, a| f
+        .with_ctx(|rt| remove(rt, a)));
+    tool!("darm_vector_status", D_STATUS, VectorStatusArgs, |f, _a| f
+        .with_ctx(|rt| Ok(status(rt))));
     tool!("darm_vector_commit", D_COMMIT, CommitArgs, |f, a| {
         f.with_both(|node, rt| {
             let (mut out, ns) = commit(rt, &a)?;
@@ -248,5 +272,4 @@ pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
             Ok(out)
         })
     });
-    let _ = Hash32::ZERO;
 }

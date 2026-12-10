@@ -3,19 +3,20 @@
 //! management surface). The logic lives in plain functions over
 //! [`CtxRuntime`] so it is testable without a plugin context.
 
-use crate::anchor_view::NodeAnchorView;
 use crate::ctx_glue::{Fabric, bad, ctx_err, parse_ns};
 use crate::ctx_runtime::{CtxRuntime, LocalReputation};
 use crate::node::DarmNode;
 use crate::wire::Outbound;
 use base64::Engine as _;
 use darm_context::{
-    Affect, BlobMeta, ContextId, ContextRef, Op, Principal, QueryProfile, SegmentDraft,
-    SignedHead, anchor_record,
+    Affect, BlobMeta, ContextId, ContextRef, Op, Principal, QueryProfile, SegmentDraft, SignedHead,
+    anchor_record,
 };
 use darm_core::Hash32;
 use darm_cortex::{Cause, EdgeKey, GraphNode, NodeKind, Observation};
-use mesh_llm_plugin::{ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation};
+use mesh_llm_plugin::{
+    ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -124,14 +125,16 @@ pub struct AnchorArgs {
 #[derive(Debug, Deserialize, JsonSchema, Default)]
 pub struct CtxStatusArgs {}
 
-const DESC_PUT: &str = "Store text or bytes as an immutable context blob and return its darm://ctx reference";
+const DESC_PUT: &str =
+    "Store text or bytes as an immutable context blob and return its darm://ctx reference";
 const DESC_RESOLVE: &str = "Resolve a darm://ctx reference to its content (policy-checked)";
 const DESC_LIST: &str = "List the blobs of a context namespace";
 const DESC_FORGET: &str = "Forget a blob in a namespace on this node";
 const DESC_INGEST: &str = "Archive text as a catalogued segment (scribe); works without a model";
 const DESC_QUERY: &str = "Run a typed query profile through the deterministic engine; returns hits, profile id and result digest";
 const DESC_AUDIT: &str = "Bounded tail of the hash-chained audit log";
-const DESC_ANCHOR: &str = "Sign the namespace head and anchor it through a signed memory (Mesh namespaces only)";
+const DESC_ANCHOR: &str =
+    "Sign the namespace head and anchor it through a signed memory (Mesh namespaces only)";
 const DESC_STATUS: &str = "Context store, replication and learning status";
 
 pub fn manifest_entries() -> Vec<ManifestEntry> {
@@ -157,7 +160,12 @@ fn operator() -> Principal {
 }
 
 /// `darm_context_put`.
-pub fn put(rt: &mut CtxRuntime, node: &DarmNode, args: PutArgs, now_ms: u64) -> Result<Value, PluginError> {
+pub fn put(
+    rt: &mut CtxRuntime,
+    node: &DarmNode,
+    args: PutArgs,
+    now_ms: u64,
+) -> Result<Value, PluginError> {
     let ns = parse_ns(&args.namespace)?;
     let (bytes, default_media) = match (args.content, args.content_b64) {
         (Some(text), None) => (text.into_bytes(), "text/plain"),
@@ -197,7 +205,10 @@ pub fn put(rt: &mut CtxRuntime, node: &DarmNode, args: PutArgs, now_ms: u64) -> 
 pub fn resolve(rt: &mut CtxRuntime, args: ResolveArgs, now_ms: u64) -> Result<Value, PluginError> {
     let ns = parse_ns(&args.namespace)?;
     let reference = parse_ref(&args.reference)?;
-    let cap = args.max_bytes.unwrap_or(DEFAULT_RESOLVE_BYTES).clamp(1, rt.store.limits().max_range_bytes);
+    let cap = args
+        .max_bytes
+        .unwrap_or(DEFAULT_RESOLVE_BYTES)
+        .clamp(1, rt.store.limits().max_range_bytes);
     match rt.store.resolve(&operator(), &ns, &reference, now_ms) {
         Ok(resolved) => {
             let truncated = resolved.truncated || resolved.bytes.len() > cap;
@@ -216,14 +227,18 @@ pub fn resolve(rt: &mut CtxRuntime, args: ResolveArgs, now_ms: u64) -> Result<Va
             match String::from_utf8(bytes) {
                 Ok(text) => out["content"] = Value::String(text),
                 Err(error) => {
-                    out["content_b64"] =
-                        Value::String(base64::engine::general_purpose::STANDARD.encode(error.into_bytes()));
+                    out["content_b64"] = Value::String(
+                        base64::engine::general_purpose::STANDARD.encode(error.into_bytes()),
+                    );
                 }
             }
             Ok(out)
         }
         Err(darm_context::ContextError::Missing(id)) => {
-            let fetching = matches!(rt.sync.fetch_state(&id), darm_context::FetchState::Pending { .. });
+            let fetching = matches!(
+                rt.sync.fetch_state(&id),
+                darm_context::FetchState::Pending { .. }
+            );
             Ok(json!({"status": "missing", "fetching": fetching}))
         }
         Err(other) => Err(ctx_err(other)),
@@ -235,11 +250,18 @@ pub fn list(rt: &mut CtxRuntime, args: ListArgs) -> Result<Value, PluginError> {
     let ns = parse_ns(&args.namespace)?;
     let limit = args.limit.unwrap_or(50).clamp(1, 200);
     let after = match args.after {
-        Some(hex) => Some(ContextId(Hash32::from_hex(&hex).map_err(|_| bad("after must be 64 hex characters"))?)),
+        Some(hex) => Some(ContextId(
+            Hash32::from_hex(&hex).map_err(|_| bad("after must be 64 hex characters"))?,
+        )),
         None => None,
     };
-    let entries = rt.store.list(&operator(), &ns, after, limit).map_err(ctx_err)?;
-    let next = (entries.len() == limit).then(|| entries.last().map(|e| e.id.to_string())).flatten();
+    let entries = rt
+        .store
+        .list(&operator(), &ns, after, limit)
+        .map_err(ctx_err)?;
+    let next = (entries.len() == limit)
+        .then(|| entries.last().map(|e| e.id.to_string()))
+        .flatten();
     let rows: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -268,12 +290,24 @@ pub fn forget(rt: &mut CtxRuntime, args: ForgetArgs, now_ms: u64) -> Result<Valu
 }
 
 /// `darm_context_ingest`: the scribe, no model needed.
-pub fn ingest(rt: &mut CtxRuntime, node: &DarmNode, args: IngestArgs, now_ms: u64) -> Result<Value, PluginError> {
+pub fn ingest(
+    rt: &mut CtxRuntime,
+    node: &DarmNode,
+    args: IngestArgs,
+    now_ms: u64,
+) -> Result<Value, PluginError> {
     let ns = parse_ns(&args.namespace)?;
     let affect = match (args.valence_milli, args.activation_milli) {
-        (Some(valence_milli), Some(activation_milli)) => Some(Affect { valence_milli, activation_milli }),
+        (Some(valence_milli), Some(activation_milli)) => Some(Affect {
+            valence_milli,
+            activation_milli,
+        }),
         (None, None) => None,
-        _ => return Err(bad("give both valence_milli and activation_milli, or neither")),
+        _ => {
+            return Err(bad(
+                "give both valence_milli and activation_milli, or neither",
+            ));
+        }
     };
     let draft = SegmentDraft {
         text: args.text,
@@ -292,7 +326,11 @@ pub fn ingest(rt: &mut CtxRuntime, node: &DarmNode, args: IngestArgs, now_ms: u6
 
 /// Reinforce pathways between the top hits (co-retrieval). Best effort:
 /// a rate limit or a full table is not an error for the query.
-fn observe_hits(rt: &mut CtxRuntime, ns: &darm_context::NamespaceName, segments: &[darm_context::SegmentId]) {
+fn observe_hits(
+    rt: &mut CtxRuntime,
+    ns: &darm_context::NamespaceName,
+    segments: &[darm_context::SegmentId],
+) {
     let local = rt.local;
     let Some(cortex) = rt.cortex_for(ns) else {
         return;
@@ -301,12 +339,22 @@ fn observe_hits(rt: &mut CtxRuntime, ns: &darm_context::NamespaceName, segments:
     let top: Vec<GraphNode> = segments
         .iter()
         .take(MAX_OBSERVED_HITS)
-        .map(|s| GraphNode { kind: NodeKind::Segment, id: s.0 })
+        .map(|s| GraphNode {
+            kind: NodeKind::Segment,
+            id: s.0,
+        })
         .collect();
     for (i, a) in top.iter().enumerate() {
         for b in top.iter().skip(i + 1) {
             if let Ok(edge) = EdgeKey::new(*a, *b) {
-                let _ = cortex.observe(&Observation { edge, cause: Cause::CoRetrieved, author: local }, &reputation);
+                let _ = cortex.observe(
+                    &Observation {
+                        edge,
+                        cause: Cause::CoRetrieved,
+                        author: local,
+                    },
+                    &reputation,
+                );
             }
         }
     }
@@ -319,9 +367,16 @@ pub fn run_query(
     profile: &QueryProfile,
     now_ms: u64,
 ) -> Result<darm_context::QueryResult, PluginError> {
-    let snapshot = rt.cortex_for(&profile.ns).and_then(darm_cortex::Cortex::snapshot);
-    let source = snapshot.as_deref().map(|s| s as &dyn darm_context::PathwaySource);
-    let result = rt.store.execute(who, profile, source, now_ms).map_err(ctx_err)?;
+    let snapshot = rt
+        .cortex_for(&profile.ns)
+        .and_then(darm_cortex::Cortex::snapshot);
+    let source = snapshot
+        .as_deref()
+        .map(|s| s as &dyn darm_context::PathwaySource);
+    let result = rt
+        .store
+        .execute(who, profile, source, now_ms)
+        .map_err(ctx_err)?;
     let segments: Vec<_> = result.hits.iter().map(|h| h.segment).collect();
     observe_hits(rt, &profile.ns, &segments);
     Ok(result)
@@ -330,7 +385,8 @@ pub fn run_query(
 /// `darm_context_query`.
 pub fn query(rt: &mut CtxRuntime, args: QueryArgs, now_ms: u64) -> Result<Value, PluginError> {
     let bytes = serde_json::to_vec(&args.profile).map_err(|_| bad("profile is not JSON"))?;
-    let profile = QueryProfile::from_json(&bytes).map_err(|_| bad("profile is not a valid query profile"))?;
+    let profile =
+        QueryProfile::from_json(&bytes).map_err(|_| bad("profile is not a valid query profile"))?;
     let result = run_query(rt, &operator(), &profile, now_ms)?;
     let hits: Vec<Value> = result
         .hits
@@ -390,7 +446,10 @@ pub fn anchor_namespace(
         .check(&operator(), ns, Op::Anchor, 0)
         .map_err(ctx_err)?;
     rt.anchors.allow(ns, now_ms).map_err(bad)?;
-    let epoch = rt.epochs.next(ns).map_err(|_| PluginError::internal("cannot persist the head epoch"))?;
+    let epoch = rt
+        .epochs
+        .next(ns)
+        .map_err(|_| PluginError::internal("cannot persist the head epoch"))?;
     let mut head = rt
         .store
         .build_head(ns, node.node_id(), epoch, now_ms)
@@ -412,14 +471,17 @@ pub fn anchor_namespace(
     rt.last_anchor_ms.insert(ns.clone(), now_ms);
     let head_id = signed.head.id();
     rt.sync.set_own_head(signed).map_err(ctx_err)?;
-    Ok(Anchored { epoch, head: head_id, memory_id: memory.id(), outbound })
+    Ok(Anchored {
+        epoch,
+        head: head_id,
+        memory_id: memory.id(),
+        outbound,
+    })
 }
 
 /// `darm_context_status`.
-pub fn status(rt: &CtxRuntime, node: &DarmNode) -> Value {
+pub fn status(rt: &CtxRuntime, _node: &DarmNode) -> Value {
     let stats = rt.store.stats();
-    let view = NodeAnchorView::new(node);
-    let _ = &view;
     json!({
         "enabled": rt.cfg.ctx,
         "blobs": stats.blobs,
@@ -436,10 +498,6 @@ pub fn status(rt: &CtxRuntime, node: &DarmNode) -> Value {
     })
 }
 
-fn into_internal(error: PluginError) -> PluginError {
-    error
-}
-
 pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
     use darm_core::time::now_ms;
     macro_rules! tool {
@@ -449,19 +507,31 @@ pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
                 json_schema_operation::<$args>($name, $desc),
                 move |$a: $args, _context| {
                     let $f = $f.clone();
-                    Box::pin(async move { $body.map_err(into_internal) })
+                    Box::pin(async move { $body })
                 },
             );
         }};
     }
-    tool!("darm_context_put", DESC_PUT, PutArgs, |f, a| f.with_both(|n, rt| put(rt, n, a, now_ms())));
-    tool!("darm_context_resolve", DESC_RESOLVE, ResolveArgs, |f, a| f.with_ctx(|rt| resolve(rt, a, now_ms())));
-    tool!("darm_context_list", DESC_LIST, ListArgs, |f, a| f.with_ctx(|rt| list(rt, a)));
-    tool!("darm_context_forget", DESC_FORGET, ForgetArgs, |f, a| f.with_ctx(|rt| forget(rt, a, now_ms())));
-    tool!("darm_context_ingest", DESC_INGEST, IngestArgs, |f, a| f.with_both(|n, rt| ingest(rt, n, a, now_ms())));
-    tool!("darm_context_query", DESC_QUERY, QueryArgs, |f, a| f.with_ctx(|rt| query(rt, a, now_ms())));
-    tool!("darm_context_audit", DESC_AUDIT, AuditArgs, |f, a| f.with_ctx(|rt| audit(rt, a)));
-    tool!("darm_context_status", DESC_STATUS, CtxStatusArgs, |f, _a| f.with_both(|n, rt| Ok(status(rt, n))));
+    tool!("darm_context_put", DESC_PUT, PutArgs, |f, a| f
+        .with_both(|n, rt| put(rt, n, a, now_ms())));
+    tool!("darm_context_resolve", DESC_RESOLVE, ResolveArgs, |f, a| f
+        .with_ctx(|rt| resolve(rt, a, now_ms())));
+    tool!("darm_context_list", DESC_LIST, ListArgs, |f, a| f
+        .with_ctx(|rt| list(rt, a)));
+    tool!("darm_context_forget", DESC_FORGET, ForgetArgs, |f, a| f
+        .with_ctx(|rt| forget(rt, a, now_ms())));
+    tool!("darm_context_ingest", DESC_INGEST, IngestArgs, |f, a| f
+        .with_both(|n, rt| ingest(rt, n, a, now_ms())));
+    tool!("darm_context_query", DESC_QUERY, QueryArgs, |f, a| f
+        .with_ctx(|rt| query(rt, a, now_ms())));
+    tool!("darm_context_audit", DESC_AUDIT, AuditArgs, |f, a| f
+        .with_ctx(|rt| audit(rt, a)));
+    tool!(
+        "darm_context_status",
+        DESC_STATUS,
+        CtxStatusArgs,
+        |f, _a| f.with_both(|n, rt| Ok(status(rt, n)))
+    );
     let f = fabric.clone();
     router.add_json(
         json_schema_operation::<AnchorArgs>("darm_context_anchor", DESC_ANCHOR),

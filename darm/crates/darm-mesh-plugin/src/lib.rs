@@ -22,6 +22,7 @@
 //!   with sealed, padded frames and link/device-aware tuning.
 
 pub mod agent_card_ops;
+pub mod anchor_view;
 pub mod archive;
 pub mod audit_ops;
 pub mod auto_outcome;
@@ -29,16 +30,18 @@ pub mod chat;
 pub mod compute;
 pub mod compute_ops;
 pub mod config;
-pub mod anchor_view;
+pub mod cortex_ops;
 pub mod ctx_glue;
 pub mod ctx_ops;
 pub mod ctx_runtime;
-pub mod cortex_ops;
-pub mod vector_ops;
+#[cfg(test)]
+mod fabric_tests;
 pub mod governance_ops;
 pub mod node;
 pub mod ops;
+pub mod orch_ops;
 pub mod sessions;
+pub mod vector_ops;
 pub mod wire;
 
 use crate::config::DarmConfig;
@@ -68,6 +71,47 @@ pub const PROGRESS_LINES: [&str; 4] = [
 
 pub type SharedNode = Arc<Mutex<DarmNode>>;
 
+/// All fabric tool manifests that the configuration enables.
+pub fn fabric_manifest_entries(cfg: &config::FabricConfig) -> Vec<mesh_llm_plugin::ManifestEntry> {
+    let mut entries = Vec::new();
+    if cfg.ctx {
+        entries.extend(ctx_ops::manifest_entries());
+        entries.extend(vector_ops::manifest_entries());
+        if cfg.cortex {
+            entries.extend(cortex_ops::manifest_entries());
+        }
+        if cfg.orch {
+            entries.extend(orch_ops::manifest_entries());
+        }
+    }
+    entries
+}
+
+#[cfg(test)]
+pub(crate) fn register_fabric_for_tests(
+    router: &mut mesh_llm_plugin::OperationRouter,
+    fabric: &ctx_glue::Fabric,
+) {
+    register_fabric(router, fabric);
+}
+
+fn register_fabric(router: &mut mesh_llm_plugin::OperationRouter, fabric: &ctx_glue::Fabric) {
+    let cfg = ctx_runtime::lock_ctx(&fabric.ctx)
+        .map(|rt| rt.cfg.clone())
+        .unwrap_or_default();
+    if !cfg.ctx {
+        return;
+    }
+    ctx_ops::register(router, fabric);
+    vector_ops::register(router, fabric);
+    if cfg.cortex {
+        cortex_ops::register(router, fabric);
+    }
+    if cfg.orch {
+        orch_ops::register(router, fabric);
+    }
+}
+
 /// Entry point used by the mesh-llm host for the in-process built-in.
 ///
 /// A startup failure (bad configuration, unreadable key, corrupt ledger) is
@@ -88,11 +132,19 @@ async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
         )?),
         None => None,
     };
+    let fabric_config = config.clone();
     let node = DarmNode::open(config, now_ms())?;
     tracing::info!(node_id = %node.node_id(), chain = %node.ledger().config().name, "DARM-ANN node ready");
+    let ctx = if fabric_config.fabric.ctx {
+        let runtime = ctx_runtime::CtxRuntime::open(&fabric_config, node.node_id(), now_ms())
+            .map_err(|reason| anyhow::anyhow!("context fabric could not start: {reason}"))?;
+        Some(Arc::new(Mutex::new(runtime)))
+    } else {
+        None
+    };
     let node = Arc::new(Mutex::new(node));
     let mirror_task = mirror.map(|mirror| tokio::spawn(mirror.run(Arc::clone(&node))));
-    let result = PluginRuntime::run_with_stream(plugin(node), stream).await;
+    let result = PluginRuntime::run_with_stream(plugin_with_fabric(node, ctx), stream).await;
     if let Some(task) = mirror_task {
         task.abort();
     }
@@ -118,6 +170,24 @@ pub async fn send_outbound(
             .await?;
     }
     Ok(())
+}
+
+/// Send `darm.ctx.v1` messages. Failures only mean the host went away.
+async fn send_ctx(context: &mut PluginContext<'_>, outs: Vec<darm_context::CtxOut>) {
+    for out in outs {
+        if let Err(error) = context
+            .send_json_channel(
+                darm_context::CTX_CHANNEL,
+                out.target,
+                out.message.kind(),
+                &out.message,
+            )
+            .await
+        {
+            tracing::debug!(%error, "darm ctx send failed");
+            break;
+        }
+    }
 }
 
 /// Ask the host to bind this node's DARM key to its mesh endpoint
@@ -147,6 +217,19 @@ async fn bind_mesh_endpoint(context: &mut PluginContext<'_>, node: &SharedNode) 
 }
 
 pub fn plugin(node: SharedNode) -> SimplePlugin {
+    plugin_with_fabric(node, None)
+}
+
+/// The plugin, with the context fabric when `ctx` is given.
+pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>) -> SimplePlugin {
+    let fabric = ctx.as_ref().map(|c| ctx_glue::Fabric::shared(&node, c));
+    let fabric_cfg = ctx
+        .as_ref()
+        .and_then(|c| ctx_runtime::lock_ctx(c).ok().map(|rt| rt.cfg.clone()))
+        .unwrap_or_else(|| config::FabricConfig {
+            ctx: false,
+            ..Default::default()
+        });
     let mut manifest = mesh_llm_plugin::plugin_manifest()
         .item(
             virtual_model(chat::VIRTUAL_MODEL, HANDLER)
@@ -161,11 +244,18 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
     for entry in ops::manifest_entries() {
         manifest = manifest.item(entry);
     }
+    if fabric.is_some() {
+        manifest = manifest.item(mesh_channel(darm_context::CTX_CHANNEL));
+        for entry in fabric_manifest_entries(&fabric_cfg) {
+            manifest = manifest.item(entry);
+        }
+    }
     let manifest = manifest.build();
 
     let mut router = VirtualModelRouter::new();
     {
         let node = Arc::clone(&node);
+        let ctx = ctx.clone();
         router.add_raw(
             operation_with_schema(
                 HANDLER,
@@ -175,13 +265,15 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
             move |request, context| {
                 let mut context = context.owned();
                 let node = Arc::clone(&node);
+                let ctx = ctx.clone();
                 Box::pin(async move {
                     let invocation: VirtualModelInvocation = request.arguments()?;
                     let infer_context = context.clone();
-                    let (response, outbound) = chat::handle(invocation, Arc::clone(&node), |req| {
-                        infer_context.infer(req)
-                    })
-                    .await;
+                    let (response, outbound) =
+                        chat::handle_with(invocation, Arc::clone(&node), ctx.clone(), |req| {
+                            infer_context.infer(req)
+                        })
+                        .await;
                     if let Err(error) = send_outbound(&mut context, &node, outbound).await {
                         tracing::debug!(%error, "darm gossip send failed");
                     }
@@ -193,6 +285,9 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
 
     let init_node = Arc::clone(&node);
     let ticker_node = Arc::clone(&node);
+    let ticker_fabric = fabric.clone();
+    let channel_fabric = fabric.clone();
+    let event_fabric = fabric.clone();
     let channel_node = Arc::clone(&node);
     let event_node = Arc::clone(&node);
     let health_node = Arc::clone(&node);
@@ -211,7 +306,13 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
     ))
     .with_manifest(manifest)
     .with_virtual_model_router(router)
-    .with_operation_router(ops::router(Arc::clone(&node)))
+    .with_operation_router({
+        let mut operations = ops::router(Arc::clone(&node));
+        if let Some(fabric) = &fabric {
+            register_fabric(&mut operations, fabric);
+        }
+        operations
+    })
     .on_initialize(move |request, _context| {
         init_node
             .lock()
@@ -223,12 +324,21 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
         if !ticker_started.swap(true, Ordering::SeqCst) {
             let mut context = context.owned();
             let node = Arc::clone(&ticker_node);
+            let ticker_fabric = ticker_fabric.clone();
             tokio::spawn(async move {
                 bind_mesh_endpoint(&mut context, &node).await;
                 let mut interval = tokio::time::interval(TICK_INTERVAL);
                 loop {
                     interval.tick().await;
-                    let outbound = node.lock().expect("darm node lock").tick(now_ms());
+                    let mut outbound = node.lock().expect("darm node lock").tick(now_ms());
+                    if let Some(fabric) = &ticker_fabric {
+                        let (outs, gossip) = ctx_glue::tick(fabric, now_ms());
+                        outbound.extend(gossip);
+                        send_ctx(&mut context, outs).await;
+                        let infer_context = context.clone();
+                        let mut infer = |req| infer_context.infer(req);
+                        orch_ops::drive(fabric, &mut infer, 4).await;
+                    }
                     if let Err(error) = send_outbound(&mut context, &node, outbound).await {
                         // The host connection is gone: the plugin is shutting down.
                         tracing::debug!(%error, "darm ticker stopping");
@@ -241,7 +351,20 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
     })
     .on_channel_message(move |message, context| {
         let node = Arc::clone(&channel_node);
+        let channel_fabric = channel_fabric.clone();
         Box::pin(async move {
+            if message.channel == darm_context::CTX_CHANNEL {
+                if let Some(fabric) = &channel_fabric {
+                    let outs = ctx_glue::handle_ctx_message(
+                        fabric,
+                        &message.source_peer_id,
+                        &message.body,
+                        now_ms(),
+                    );
+                    send_ctx(context, outs).await;
+                }
+                return Ok(());
+            }
             if message.channel != CHANNEL {
                 return Ok(());
             }
@@ -262,6 +385,7 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
     })
     .on_mesh_event(move |event, context| {
         let node = Arc::clone(&event_node);
+        let event_fabric = event_fabric.clone();
         Box::pin(async move {
             if event.kind() != MeshEventKind::PeerUp {
                 return Ok(());
@@ -269,6 +393,12 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
             let Some(peer) = event.peer.as_ref().map(|p| p.peer_id.clone()) else {
                 return Ok(());
             };
+            if let Some(fabric) = &event_fabric {
+                let _ = fabric.with_ctx(|rt| {
+                    rt.note_peer(&peer);
+                    Ok(())
+                });
+            }
             let outbound = node
                 .lock()
                 .expect("darm node lock")

@@ -7,14 +7,12 @@
 
 use crate::config::{CtxSyncMode, DarmConfig, FabricConfig};
 use darm_context::{
-    ContextLimits, ContextPolicy, ContextStore, CtxSync, MemoryEmbedder, NamespaceName,
-    SyncConfig,
+    ContextLimits, ContextPolicy, ContextStore, CtxSync, MemoryEmbedder, NamespaceName, SyncConfig,
 };
 use darm_core::NodeId;
 use darm_cortex::{AbuseLimits, Cortex, LearnParams, ReputationView};
 use darm_orchestrator::{
-    Budget, Capability, DefaultPolicy, FileJournal, Grants, MemoryJournal, OrchLimits,
-    Orchestrator,
+    Budget, Capability, DefaultPolicy, FileJournal, Grants, MemoryJournal, OrchLimits, Orchestrator,
 };
 use darm_vector::{TextEmbedder, VectorDb, VectorLimits};
 use mesh_llm_plugin::PluginError;
@@ -88,8 +86,10 @@ impl EpochFile {
     pub fn open(path: Option<PathBuf>) -> Result<Self, String> {
         let epochs = match &path {
             Some(p) => match std::fs::read(p) {
-                Ok(bytes) => darm_orchestrator::parse_bounded::<BTreeMap<String, u64>>(&bytes, 256 * 1024)
-                    .map_err(|_| "epoch file is corrupt".to_string())?,
+                Ok(bytes) => {
+                    darm_orchestrator::parse_bounded::<BTreeMap<String, u64>>(&bytes, 256 * 1024)
+                        .map_err(|_| "epoch file is corrupt".to_string())?
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
                 Err(_) => return Err("epoch file is unreadable".to_string()),
             },
@@ -100,7 +100,12 @@ impl EpochFile {
 
     /// Reserve and persist the next epoch for `ns`.
     pub fn next(&mut self, ns: &NamespaceName) -> Result<u64, String> {
-        let next = self.epochs.get(ns.as_str()).copied().unwrap_or(0).saturating_add(1);
+        let next = self
+            .epochs
+            .get(ns.as_str())
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
         let mut updated = self.epochs.clone();
         updated.insert(ns.as_str().to_string(), next);
         if let Some(path) = &self.path {
@@ -144,7 +149,7 @@ pub struct CtxRuntime {
     pub last_anchor: BTreeMap<NamespaceName, darm_core::Hash32>,
     pub last_anchor_ms: BTreeMap<NamespaceName, u64>,
     pub peers: BTreeSet<String>,
-    /// Orchestrator effects waiting for the async executor.
+    /// Counter mixed into run nonces.
     pub next_nonce: u64,
 }
 
@@ -163,7 +168,8 @@ fn dir_private(path: &Path) -> Result<(), String> {
 /// conservative defaults (orchestrator namespaces, read-only tools, any model).
 pub fn operator_grants(cfg: &FabricConfig) -> Result<Grants, String> {
     if let Some(path) = &cfg.orch_grants_file {
-        let bytes = std::fs::read(path).map_err(|_| "DARM_ORCH_GRANTS_FILE is unreadable".to_string())?;
+        let bytes =
+            std::fs::read(path).map_err(|_| "DARM_ORCH_GRANTS_FILE is unreadable".to_string())?;
         let caps: Vec<Capability> = darm_orchestrator::parse_bounded(&bytes, MAX_GRANTS_FILE_BYTES)
             .map_err(|_| "DARM_ORCH_GRANTS_FILE must be a JSON list of capabilities".to_string())?;
         let grants = Grants::new(caps.clone());
@@ -173,9 +179,15 @@ pub fn operator_grants(cfg: &FabricConfig) -> Result<Grants, String> {
         return Ok(grants);
     }
     let mut caps = vec![
-        Capability::ReadNs { ns: "orch.*".into() },
-        Capability::WriteNs { ns: "orch.*".into() },
-        Capability::Model { prefix: String::new() },
+        Capability::ReadNs {
+            ns: "orch.*".into(),
+        },
+        Capability::WriteNs {
+            ns: "orch.*".into(),
+        },
+        Capability::Model {
+            prefix: String::new(),
+        },
         Capability::Spawn { max_tasks: 16 },
     ];
     for tool in [
@@ -190,9 +202,15 @@ pub fn operator_grants(cfg: &FabricConfig) -> Result<Grants, String> {
     Ok(Grants::new(caps))
 }
 
-fn build_orchestrator(cfg: &FabricConfig, dir: Option<&Path>, now_ms: u64) -> Result<Orchestrator, String> {
+fn build_orchestrator(
+    cfg: &FabricConfig,
+    dir: Option<&Path>,
+    now_ms: u64,
+) -> Result<Orchestrator, String> {
     let mut policy = DefaultPolicy::conservative();
-    policy.approval_tools.extend(cfg.orch_tools_approval.iter().cloned());
+    policy
+        .approval_tools
+        .extend(cfg.orch_tools_approval.iter().cloned());
     let limits = OrchLimits {
         max_runs_active: cfg.orch_max_runs,
         max_inflight_per_run: cfg.orch_concurrency,
@@ -205,7 +223,13 @@ fn build_orchestrator(cfg: &FabricConfig, dir: Option<&Path>, now_ms: u64) -> Re
         ),
         None => Box::new(MemoryJournal::new()),
     };
-    let mut orch = Orchestrator::new(limits, Box::new(policy), operator_grants(cfg)?, Budget::default(), journal);
+    let mut orch = Orchestrator::new(
+        limits,
+        Box::new(policy),
+        operator_grants(cfg)?,
+        Budget::default(),
+        journal,
+    );
     orch.recover(now_ms)
         .map_err(|_| "the orchestrator journal cannot be replayed".to_string())?;
     Ok(orch)
@@ -222,13 +246,16 @@ impl CtxRuntime {
         }
         let policy = match &cfg.ctx_policy_file {
             Some(path) => {
-                let bytes = std::fs::read(path).map_err(|_| "DARM_CTX_POLICY_FILE is unreadable".to_string())?;
-                ContextPolicy::from_json(&bytes, local).map_err(|_| "DARM_CTX_POLICY_FILE is invalid".to_string())?
+                let bytes = std::fs::read(path)
+                    .map_err(|_| "DARM_CTX_POLICY_FILE is unreadable".to_string())?;
+                ContextPolicy::from_json(&bytes, local)
+                    .map_err(|_| "DARM_CTX_POLICY_FILE is invalid".to_string())?
             }
             None => ContextPolicy::closed(local),
         };
         let vector_limits = VectorLimits {
-            max_records_per_collection: usize::try_from(cfg.vector_max_records).unwrap_or(usize::MAX),
+            max_records_per_collection: usize::try_from(cfg.vector_max_records)
+                .unwrap_or(usize::MAX),
             max_total_bytes: cfg.vector_max_mb.saturating_mul(1024 * 1024),
             ..VectorLimits::default()
         }
@@ -305,7 +332,8 @@ impl CtxRuntime {
             if self.cortexes.len() >= MAX_CORTEXES {
                 return None;
             }
-            let cortex = Cortex::try_new(self.local, LearnParams::default(), AbuseLimits::default()).ok()?;
+            let cortex =
+                Cortex::try_new(self.local, LearnParams::default(), AbuseLimits::default()).ok()?;
             self.cortexes.insert(ns.clone(), cortex);
         }
         self.cortexes.get(ns)
@@ -355,7 +383,11 @@ mod tests {
         assert_eq!(f.next(&ns("b")).unwrap(), 1);
         drop(f);
         let mut again = EpochFile::open(Some(path.clone())).unwrap();
-        assert_eq!(again.next(&ns("a")).unwrap(), 3, "a restart cannot reuse an epoch");
+        assert_eq!(
+            again.next(&ns("a")).unwrap(),
+            3,
+            "a restart cannot reuse an epoch"
+        );
         std::fs::write(&path, b"garbage").unwrap();
         assert!(EpochFile::open(Some(path)).is_err());
     }

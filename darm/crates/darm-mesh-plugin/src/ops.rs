@@ -151,6 +151,9 @@ pub fn router(node: SharedNode) -> OperationRouter {
             let n = Arc::clone(&n);
             Box::pin(async move {
                 let namespace = args.namespace.unwrap_or_else(|| "default".into());
+                if crate::ctx_glue::is_reserved_namespace(&namespace) {
+                    return Err(bad("namespace `_ctx` is reserved for context anchors"));
+                }
                 let limit = args.limit.unwrap_or(5).clamp(1, 20);
                 let hits = n.lock().expect("darm node lock").recall(
                     &args.query,
@@ -193,6 +196,9 @@ pub fn router(node: SharedNode) -> OperationRouter {
                     return Err(bad("importance must be 0..=1 and valence -1..=1"));
                 }
                 let namespace = args.namespace.unwrap_or_else(|| "default".into());
+                if crate::ctx_glue::is_reserved_namespace(&namespace) {
+                    return Err(bad("namespace `_ctx` is reserved for context anchors"));
+                }
                 let (signed, outbound) = {
                     let mut node = n.lock().expect("darm node lock");
                     let scope = if args.share && node.config.share {

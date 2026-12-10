@@ -66,7 +66,8 @@ pub fn bad(message: impl Into<String>) -> PluginError {
 /// Parse a namespace argument. `_ctx` is reserved for anchors and is
 /// rejected here (and by `NamespaceName::parse` itself).
 pub fn parse_ns(text: &str) -> Result<NamespaceName, PluginError> {
-    NamespaceName::parse(text).map_err(|_| bad("namespace must be 1..=40 characters of [a-z0-9_.-] and not _ctx"))
+    NamespaceName::parse(text)
+        .map_err(|_| bad("namespace must be 1..=40 characters of [a-z0-9_.-] and not _ctx"))
 }
 
 /// `true` when `namespace` is the reserved anchor namespace in any spelling
@@ -74,3 +75,90 @@ pub fn parse_ns(text: &str) -> Result<NamespaceName, PluginError> {
 pub fn is_reserved_namespace(namespace: &str) -> bool {
     crate::node::namespace_tag(namespace) == "ns:_ctx"
 }
+
+use crate::anchor_view::NodeAnchorView;
+use crate::ctx_ops::anchor_namespace;
+use crate::wire::Outbound;
+use darm_context::{CTX_CHANNEL, CtxOut, CtxWire, PeerInfo};
+
+fn peer_info(node: &DarmNode, peer: &str) -> PeerInfo {
+    let proven = node.sessions.session_peer(peer);
+    PeerInfo {
+        peer: peer.to_string(),
+        node: proven,
+        rtt_ms: proven.as_ref().and_then(|n| node.rtt_to(n)),
+        trust: proven.as_ref().map_or(0.0, |n| f64::from(node.trust(n))),
+        session: proven.is_some(),
+    }
+}
+
+/// Handle one `darm.ctx.v1` message. Malformed or oversized bodies are
+/// dropped (decode bounds the size before parsing). Sync (and therefore the
+/// store) is touched only when replication is enabled.
+pub fn handle_ctx_message(f: &Fabric, source_peer: &str, body: &[u8], now_ms: u64) -> Vec<CtxOut> {
+    let Ok(message) = CtxWire::decode(body) else {
+        return Vec::new();
+    };
+    f.with_both(|node, rt| {
+        if !rt.cfg.ctx || !rt.sync_enabled() {
+            return Ok(Vec::new());
+        }
+        rt.note_peer(source_peer);
+        let peer = peer_info(node, source_peer);
+        let view = NodeAnchorView::new(node);
+        let rt = &mut *rt;
+        Ok(rt.sync.handle(&mut rt.store, &view, &peer, message, now_ms))
+    })
+    .unwrap_or_default()
+}
+
+/// Periodic work: expire blobs, drive replication, anchor due namespaces.
+/// Returns channel messages and ledger gossip to send.
+pub fn tick(f: &Fabric, now_ms: u64) -> (Vec<CtxOut>, Vec<Outbound>) {
+    f.with_both(|node, rt| {
+        if !rt.cfg.ctx {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let _ = rt.store.sweep(now_ms);
+        let mut outs = Vec::new();
+        if rt.sync_enabled() {
+            let peers: Vec<PeerInfo> = rt.peers.iter().map(|p| peer_info(node, p)).collect();
+            let rt2 = &mut *rt;
+            outs = rt2.sync.tick(&mut rt2.store, &peers, now_ms);
+        }
+        let mut gossip = Vec::new();
+        let interval = rt.cfg.ctx_anchor_interval_s.saturating_mul(1000);
+        let due: Vec<_> = rt
+            .store
+            .policy()
+            .explicit_namespaces()
+            .into_iter()
+            .filter(|ns| {
+                let last = rt.last_anchor_ms.get(ns).copied().unwrap_or(0);
+                now_ms.saturating_sub(last) >= interval
+                    && rt
+                        .store
+                        .policy()
+                        .check(&Principal::Operator, ns, darm_context::Op::Anchor, 0)
+                        .is_ok()
+                    && rt
+                        .store
+                        .list(&Principal::Operator, ns, None, 1)
+                        .is_ok_and(|e| !e.is_empty())
+            })
+            .collect();
+        for ns in due {
+            if let Ok(anchored) = anchor_namespace(node, rt, &ns, now_ms) {
+                gossip.extend(anchored.outbound);
+            }
+        }
+        Ok((outs, gossip))
+    })
+    .unwrap_or_default()
+}
+
+pub fn channel_name() -> &'static str {
+    CTX_CHANNEL
+}
+
+use darm_context::Principal;
