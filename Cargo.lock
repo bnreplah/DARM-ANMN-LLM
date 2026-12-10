@@ -2383,6 +2383,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "darm-context"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-core",
+ "darm-memory",
+ "darm-vector",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "darm-core"
 version = "0.1.0"
 dependencies = [
@@ -2442,6 +2456,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "darm-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-context",
+ "darm-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "darm-protocol"
 version = "0.1.0"
 dependencies = [
@@ -2464,6 +2491,18 @@ version = "0.1.0"
 dependencies = [
  "darm-core",
  "serde",
+]
+
+[[package]]
+name = "darm-vector"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "darm-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

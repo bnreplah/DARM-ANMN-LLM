@@ -26,3 +26,19 @@ fn skeleton_compiles_and_fails_closed() {
         ContextLimits::HARD.max_blob_bytes
     );
 }
+
+#[test]
+fn profile_and_audit_fail_closed() {
+    use darm_context::{AuditEvent, AuditKind, verify_chain};
+    let event = AuditEvent {
+        seq: 0,
+        at_ms: 0,
+        principal: "operator".into(),
+        kind: AuditKind::Resolve { id: Hash32::ZERO },
+        prev: Hash32::ZERO,
+    };
+    assert!(matches!(
+        verify_chain(&[event]),
+        Err(ContextError::Unimplemented(_))
+    ));
+}

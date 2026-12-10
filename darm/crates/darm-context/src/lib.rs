@@ -9,29 +9,38 @@
 #![forbid(unsafe_code)]
 
 pub mod anchor;
+pub mod audit;
 pub mod blob;
+pub mod catalog;
 pub mod embed;
+pub mod engine;
 pub mod error;
 pub mod head;
 pub mod namespace;
 pub mod placement;
 pub mod policy;
+pub mod profile;
 pub mod reference;
 pub mod render;
+pub mod scribe;
 pub mod store;
 pub mod sync;
 pub mod wire;
 
 pub use anchor::*;
+pub use audit::*;
 pub use blob::*;
+pub use catalog::*;
 pub use embed::*;
 pub use error::*;
 pub use head::*;
 pub use namespace::*;
 pub use placement::*;
 pub use policy::*;
+pub use profile::*;
 pub use reference::*;
 pub use render::*;
+pub use scribe::*;
 pub use store::*;
 pub use sync::*;
 pub use wire::*;

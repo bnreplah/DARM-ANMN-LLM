@@ -3,7 +3,7 @@ name = "darm-context"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "DARM-ANN fabric: content-addressed context store, references, policy, ledger-anchored heads and replication state machine (library, no network)"
+description = "DARM-ANN fabric: MOSS-style structured memory (content-addressed territory, catalog, typed deterministic queries, hash-chained audit log), references, policy and ledger-anchored heads (library, no network)"
 repository = "https://github.com/bnreplah/DARM-ANMN-LLM"
 
 [lints]

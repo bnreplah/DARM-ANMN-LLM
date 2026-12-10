@@ -27,7 +27,12 @@ pub const MAX_PROOF_PATH: usize = 64;
 /// Verify that `proof` proves `id` is in `records_root` AT `proof.index` of
 /// exactly `proof.leaf_count` leaves.
 pub fn verify_record_proof(records_root: &Hash32, proof: &RecordProof) -> bool {
-    verify_indexed(records_root, &proof.id.0, &proof.proof, proof.proof.leaf_count)
+    verify_indexed(
+        records_root,
+        &proof.id.0,
+        &proof.proof,
+        proof.proof.leaf_count,
+    )
 }
 
 /// Strict Merkle verification that also binds position and size.

@@ -107,13 +107,7 @@ impl ContextPolicy {
     }
 
     /// Every store operation calls this first.
-    pub fn check(
-        &self,
-        _who: &Principal,
-        _ns: &NamespaceName,
-        _op: Op,
-        _bytes: u64,
-    ) -> Result<()> {
+    pub fn check(&self, _who: &Principal, _ns: &NamespaceName, _op: Op, _bytes: u64) -> Result<()> {
         Err(ContextError::Unimplemented("ContextPolicy::check"))
     }
 }

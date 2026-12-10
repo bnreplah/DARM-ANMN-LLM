@@ -21,9 +21,15 @@ impl fmt::Display for ContextId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefRange {
     /// Half-open byte range.
-    Bytes { start: u64, end: u64 },
+    Bytes {
+        start: u64,
+        end: u64,
+    },
     /// 1-based inclusive line range.
-    Lines { start: u32, end: u32 },
+    Lines {
+        start: u32,
+        end: u32,
+    },
     Chunk(u32),
 }
 

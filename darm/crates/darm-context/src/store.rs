@@ -115,7 +115,7 @@ pub struct ContextStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtxHit {
     pub reference: ContextRef,
-    pub score: f32,
+    pub score_milli: i64,
     /// At most 1 KiB of plain text.
     pub passage: String,
 }

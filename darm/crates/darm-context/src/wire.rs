@@ -35,6 +35,19 @@ impl From<BlobProof> for BlobProofWire {
     }
 }
 
+/// One verified-on-receipt chunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkMsg {
+    pub ns: NamespaceName,
+    pub entry: CatalogEntry,
+    pub index: u32,
+    /// Base64, at most 22 KiB.
+    pub data_b64: String,
+    pub proof: ProofWire,
+    pub head: Option<SignedHead>,
+    pub blob_proof: Option<BlobProofWire>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CtxWire {
@@ -57,16 +70,7 @@ pub enum CtxWire {
         id: ContextId,
         chunks: Vec<u32>,
     },
-    Chunk {
-        ns: NamespaceName,
-        entry: CatalogEntry,
-        index: u32,
-        /// Base64, at most 22 KiB.
-        data_b64: String,
-        proof: ProofWire,
-        head: Option<SignedHead>,
-        blob_proof: Option<BlobProofWire>,
-    },
+    Chunk(Box<ChunkMsg>),
     Busy {
         retry_after_ms: u32,
     },

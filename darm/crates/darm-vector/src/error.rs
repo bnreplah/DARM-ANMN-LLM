@@ -46,9 +46,9 @@ impl From<VectorError> for darm_core::DarmError {
             VectorError::CommitmentMismatch | VectorError::Corrupt(_) => {
                 DarmError::Rejected(error.to_string())
             }
-            VectorError::NotFound(_) | VectorError::Unsupported(_) | VectorError::Unimplemented(_) => {
-                DarmError::Rejected(error.to_string())
-            }
+            VectorError::NotFound(_)
+            | VectorError::Unsupported(_)
+            | VectorError::Unimplemented(_) => DarmError::Rejected(error.to_string()),
             other => DarmError::malformed("vector", other.to_string()),
         }
     }

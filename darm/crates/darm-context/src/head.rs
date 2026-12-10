@@ -16,6 +16,11 @@ pub struct NamespaceHead {
     pub blobs_root: Hash32,
     pub blob_count: u64,
     pub collections_root: Hash32,
+    /// Merkle root over catalog row digests (the MOSS "map").
+    pub catalog_root: Hash32,
+    /// Head of the hash-chained audit log and its length.
+    pub audit_head: Hash32,
+    pub audit_len: u64,
     pub created_ms: u64,
 }
 

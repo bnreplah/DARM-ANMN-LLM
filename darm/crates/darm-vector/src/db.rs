@@ -91,7 +91,11 @@ impl VectorDb {
         self.dir.as_ref()
     }
 
-    pub fn create_collection(&mut self, _path: &CollectionPath, _spec: CollectionSpec) -> Result<()> {
+    pub fn create_collection(
+        &mut self,
+        _path: &CollectionPath,
+        _spec: CollectionSpec,
+    ) -> Result<()> {
         Err(VectorError::Unimplemented("create_collection"))
     }
 

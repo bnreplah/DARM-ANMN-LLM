@@ -23,9 +23,9 @@ impl CollectionPath {
             depth += 1;
             let ok = !segment.is_empty()
                 && segment.len() <= Self::MAX_SEGMENT
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+                && segment.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
             if !ok || depth > Self::MAX_DEPTH {
                 return Err(VectorError::InvalidPath("segment".into()));
             }
