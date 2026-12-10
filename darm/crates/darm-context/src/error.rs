@@ -30,6 +30,12 @@ pub enum ContextError {
     Corrupt(String),
     #[error("io: {0}")]
     Io(String),
+    /// Input rejected by validation (size, charset, range). Fails closed.
+    #[error("invalid input: {0}")]
+    Invalid(&'static str),
+    /// Valid request for something this build does not provide.
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
     /// Step 0 placeholder: the body has not been written yet.
     #[error("not implemented: {0}")]
     Unimplemented(&'static str),

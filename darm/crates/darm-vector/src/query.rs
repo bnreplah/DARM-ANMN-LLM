@@ -59,8 +59,20 @@ pub struct Hit {
     pub key: String,
     pub id: RecordId,
     pub score: f32,
+    /// Exact integer ranking key in nano units (`score * 1e9`, rounded). Hits
+    /// are ordered by `(rank_key desc, RecordId asc, collection path asc)`.
+    /// Use this, or [`Hit::score_milli`], wherever a result is hashed or
+    /// audited; never hash the `f32`.
+    pub rank_key: i64,
     pub payload: Option<Hash32>,
     /// Effective attrs (ancestors' defaults overlaid by the record's own).
     pub attrs: BTreeMap<String, String>,
     pub stage_scores: Vec<(String, f32)>,
+}
+
+impl Hit {
+    /// Score in milli units (`score * 1000`, rounded half up), integer only.
+    pub fn score_milli(&self) -> i64 {
+        self.rank_key.saturating_add(500_000).div_euclid(1_000_000)
+    }
 }

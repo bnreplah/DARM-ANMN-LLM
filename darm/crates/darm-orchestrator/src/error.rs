@@ -22,9 +22,6 @@ pub enum OrchError {
     BadState(&'static str),
     #[error("journal: {0}")]
     Journal(String),
-    /// Step 0 placeholder: the body has not been written yet.
-    #[error("not implemented: {0}")]
-    Unimplemented(&'static str),
 }
 
 impl From<OrchError> for darm_core::DarmError {

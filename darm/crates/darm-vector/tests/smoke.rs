@@ -1,7 +1,7 @@
-use darm_vector::{CollectionPath, VectorDb, VectorError, VectorLimits};
+use darm_vector::{CollectionPath, VectorDb, VectorLimits};
 
 #[test]
-fn skeleton_compiles_and_fails_closed() {
+fn skeleton_compiles_and_opens() {
     let path = CollectionPath::parse("mem/default").expect("valid path");
     assert_eq!(path.depth(), 2);
     assert!(CollectionPath::parse("../x").is_err());
@@ -12,8 +12,5 @@ fn skeleton_compiles_and_fails_closed() {
     }
     .clamped();
     assert_eq!(clamped.max_dim, VectorLimits::HARD.max_dim);
-    assert!(matches!(
-        VectorDb::open(None, VectorLimits::default()),
-        Err(VectorError::Unimplemented(_))
-    ));
+    assert!(VectorDb::open(None, VectorLimits::default()).is_ok());
 }

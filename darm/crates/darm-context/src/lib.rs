@@ -11,20 +11,24 @@
 pub mod anchor;
 pub mod audit;
 pub mod blob;
+mod blobstore;
 pub mod catalog;
 pub mod embed;
 pub mod engine;
 pub mod error;
 pub mod head;
 pub mod namespace;
+mod ns_state;
 pub mod placement;
 pub mod policy;
 pub mod profile;
 pub mod reference;
 pub mod render;
+pub mod render_sql;
 pub mod scribe;
 pub mod store;
 pub mod sync;
+pub mod util;
 pub mod wire;
 
 pub use anchor::*;

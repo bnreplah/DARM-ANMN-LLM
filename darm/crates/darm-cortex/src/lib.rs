@@ -1,8 +1,8 @@
 //! `darm-cortex`: tiered, nested memory that grows and reinforces pathways.
 //!
-//! STEP 0 SKELETON (PLAN.md section "Tiered nested memory"). This is an
-//! engineering structure, not a claim of cognition. Tiers:
-//! 0 working window (linked list), 1 episodic hash-chained segment logs,
+//! This is an engineering structure that borrows the vocabulary of
+//! reinforcement; it stores weights, counts and hashes. Tiers:
+//! 0 working window (bounded list), 1 episodic hash-chained segment logs,
 //! 2 weighted pathway graph over segments, concepts and vector records,
 //! 3 ledger checkpoints (roots only, via the existing signed-memory path).
 //! Each tier commits to the one below. Learning state is a grow-only,
@@ -17,6 +17,7 @@ pub mod delta;
 pub mod error;
 pub mod graph;
 pub mod policy;
+pub mod snapshot;
 pub mod window;
 
 pub use chain::*;
@@ -25,4 +26,5 @@ pub use delta::*;
 pub use error::*;
 pub use graph::*;
 pub use policy::*;
+pub use snapshot::{Contribution, Snapshot};
 pub use window::*;

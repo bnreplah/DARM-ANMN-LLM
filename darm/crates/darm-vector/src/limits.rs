@@ -10,7 +10,27 @@ pub struct VectorLimits {
     pub max_k: usize,
     pub max_oversample: u16,
     pub max_subtree_collections: usize,
+    /// Non-zero entries of one sparse vector (default 256, ceiling 512).
+    pub max_sparse_nnz: usize,
+    /// Token vectors of one multi-vector value (default 32, ceiling 64).
+    pub max_multi_vecs: usize,
 }
+
+/// Collections per database (all depths). Fixed, not configurable.
+pub const MAX_COLLECTIONS: usize = 4096;
+/// Attribute pairs per record, and in the effective defaults of a collection.
+pub const MAX_ATTRS: usize = 16;
+/// Matryoshka levels per dense space.
+pub const MAX_LEVELS: usize = 8;
+/// Records accepted by one `import_records` call.
+pub const MAX_IMPORT_BATCH: usize = 10_000;
+/// Records returned by one `export_records` call.
+pub const MAX_EXPORT_BATCH: usize = 256;
+/// Candidates handed to multi-vector rescoring.
+pub const MAX_RESCORE_CANDIDATES: usize = 1000;
+/// Multiply-add budget for one search; a query that would exceed it is
+/// refused before it scans anything.
+pub const MAX_SEARCH_OPS: u64 = 4_000_000_000;
 
 impl Default for VectorLimits {
     fn default() -> Self {
@@ -23,6 +43,8 @@ impl Default for VectorLimits {
             max_k: 20,
             max_oversample: 4,
             max_subtree_collections: 64,
+            max_sparse_nnz: 256,
+            max_multi_vecs: 32,
         }
     }
 }
@@ -38,6 +60,8 @@ impl VectorLimits {
         max_k: 100,
         max_oversample: 16,
         max_subtree_collections: 256,
+        max_sparse_nnz: 512,
+        max_multi_vecs: 64,
     };
 
     /// Clamp every field to its hard ceiling (and to at least 1).
@@ -57,6 +81,8 @@ impl VectorLimits {
             max_subtree_collections: self
                 .max_subtree_collections
                 .clamp(1, hard.max_subtree_collections),
+            max_sparse_nnz: self.max_sparse_nnz.clamp(1, hard.max_sparse_nnz),
+            max_multi_vecs: self.max_multi_vecs.clamp(1, hard.max_multi_vecs),
         }
     }
 }
