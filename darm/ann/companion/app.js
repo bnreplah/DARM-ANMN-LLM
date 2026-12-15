@@ -110,19 +110,42 @@ async function start() {
     }
   }
   show('pair', true);
+  // The deploying server configures the archive URL in config.json, so when
+  // one is present the user should not have to supply it: look the cluster up
+  // for them and land on the genesis-compare confirmation. The form stays for
+  // private/alternate clusters and for retrying if the preset is unreachable.
+  if ($('url').value.trim()) await lookup({ auto: true });
 }
 
-$('pair-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
+// Look up a cluster from the archive URL in the form and show the
+// genesis-compare confirmation. Used both when the user submits the form and,
+// with `auto`, when the deploying server has baked an archive URL into
+// config.json so the user never had to type one.
+async function lookup({ auto = false } = {}) {
+  const url = $('url').value.trim();
+  if (!url) return;
   try {
-    found = await app.discover($('url').value, { readToken: $('read-token').value || undefined });
+    found = await app.discover(url, { readToken: $('read-token').value || undefined });
     text('genesis', found.genesis);
     text('chain-summary', `${found.chain}: ${found.validators.length} genesis validator(s), height ${found.height}.`);
     show('confirm', true);
-    banner('');
+    banner('Compare the genesis hash below with the one your operator gave you, then pair.');
   } catch (error) {
-    banner(error.message, 'bad');
+    show('confirm', false);
+    // A preset archive that cannot be reached must not look like a dead end:
+    // keep the form usable and say the URL can be edited or replaced.
+    banner(
+      auto
+        ? `Could not reach the preset archive (${error.message}). Check the URL below, or enter your own.`
+        : error.message,
+      'bad',
+    );
   }
+}
+
+$('pair-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  lookup();
 });
 
 $('accept').addEventListener('click', async () => {

@@ -29,9 +29,12 @@ What it does:
 
 1. The operator publishes the app (Pages workflow, see the monitor README) and
    gives you the archive URL and the **genesis hash** of the cluster.
-2. Open the app, enter the archive URL (prefilled if configured), tap *Look
-   up cluster*, and **compare the genesis hash** with the one the operator gave
-   you. That pins the chain; the archive cannot swap it later.
+2. Open the app. When the operator configured the archive (the usual case —
+   it is baked into the site's `config.json`), the app looks the cluster up for
+   you and goes straight to the genesis check; you do not type a URL. Otherwise
+   enter the archive URL and tap *Look up cluster*. Either way, **compare the
+   genesis hash** with the one the operator gave you. That pins the chain; the
+   archive cannot swap it later.
 3. Tap *pair this device*. Credits appear once governance grants them to your
    device ID or a coordinator settles work to it.
 
