@@ -136,3 +136,27 @@ curl -s http://localhost:3131/api/plugins/darm/tools/darm_resources \
 Related views: `darm_status` (ledger, memory, swarm, pheromone routes and the
 same pool/plan facts), `darm_compute_status` (pool + sessions) and the web
 console at `:3131`.
+
+## Context fabric and orchestration
+
+Prompts can carry `darm://ctx/<hash>` references instead of content; the node
+expands them just before the model sees the request. Everything is closed by
+default: namespaces are local-only and invisible to API callers until you say
+otherwise.
+
+```bash
+# store text and get its reference
+curl -s -H "Authorization: Bearer $TOKEN" localhost:3131/api/plugins/darm/tools/darm_context_put \
+  -d '{"namespace":"notes","content":"the deploy key rotates on Fridays"}'
+# expose the namespace to chat callers, then reference it
+export DARM_CTX_API_NAMESPACES=notes      # needs a policy file with readers=Api (DARM_CTX_POLICY_FILE)
+# chat: {"model":"darm","messages":[{"role":"user","content":"when? darm://ctx/<hash>"}],"darm":{"ctx":["notes"]}}
+```
+
+Related tools: `darm_context_{put,resolve,list,forget,ingest,query,audit,anchor,status}`,
+`darm_vector_*`, `darm_cortex_status`, `darm_orch_{run,status,result,cancel,approve,list}`.
+Settings (all optional, invalid values stop startup naming the key):
+`DARM_CTX`, `DARM_CTX_POLICY_FILE`, `DARM_CTX_API_NAMESPACES`, `DARM_CTX_SCRIBE_NAMESPACE`,
+`DARM_ORCH`, `DARM_ORCH_GRANTS_FILE`, `DARM_ORCH_TOOLS_APPROVAL`; the full list is in
+[FABRIC-ORCHESTRATION](FABRIC-ORCHESTRATION.md). Verify the build with
+`darm/scripts/fabric-e2e.sh`.

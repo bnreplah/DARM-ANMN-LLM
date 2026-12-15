@@ -1,0 +1,16 @@
+[package]
+name = "darm-cortex"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "DARM-ANN fabric: tiered nested memory (working window, hash-chained episodic logs, weighted pathway graph, ledger checkpoints) with deterministic, mergeable reinforcement (library, no network)"
+repository = "https://github.com/bnreplah/DARM-ANMN-LLM"
+
+[lints]
+workspace = true
+
+[dependencies]
+darm-context = { path = "../darm-context", version = "0.1.0" }
+darm-core = { path = "../darm-core", version = "0.1.0" }
+serde = { workspace = true }
+thiserror = "2"
