@@ -54,7 +54,7 @@ export function validateChoices({ formFactor, workloads, sharePct, requireChargi
 
 const q = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
-export function envFile(network, choices, archive) {
+export function envFile(network, choices, archive, { ca = false } = {}) {
   const c = validateChoices(choices);
   const lines = [
     '# DARM-ANN join settings. Generated for this cluster; contains no secrets.',
@@ -76,12 +76,18 @@ export function envFile(network, choices, archive) {
     '# archive\'s WRITE token. Never share that token, and never put it in this file:',
     `#   export DARM_ARCHIVE_URL=${q(String(archive).replace(/[^\x21-\x7e]/g, ''))}`,
     '#   export DARM_ARCHIVE_TOKEN_FILE=/path/to/write.token   # mode 0600',
-    '',
   );
+  if (ca) {
+    lines.push(
+      '# This archive uses a private CA. darm-ca.pem (next to this file, public) is its root;',
+      '# join.sh passes it to the node as DARM_ARCHIVE_CA_FILE so only that root can vouch for the archive.',
+    );
+  }
+  lines.push('');
   return lines.join('\n');
 }
 
-export function joinScript(network) {
+export function joinScript(network, { ca = false } = {}) {
   return `#!/usr/bin/env bash
 # DARM-ANN join script for chain ${network.chain.replace(/[^A-Za-z0-9._-]/g, '')}.
 # Creates this machine's identity key (once), shows its node id, and starts a
@@ -99,7 +105,9 @@ done
 
 # shellcheck source=darm-join.env
 . "$here/darm-join.env"
-export DARM_DATA_DIR="\${DARM_DATA_DIR:-$HOME/.mesh-llm/darm}"
+${ca ? `# The archive uses a private CA: trust only that root for it (never system-wide).
+export DARM_ARCHIVE_CA_FILE="$here/darm-ca.pem"
+` : ''}export DARM_DATA_DIR="\${DARM_DATA_DIR:-$HOME/.mesh-llm/darm}"
 mkdir -p "$DARM_DATA_DIR"
 chmod 700 "$DARM_DATA_DIR"
 

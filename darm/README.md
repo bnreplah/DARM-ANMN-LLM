@@ -525,6 +525,7 @@ What it does not do:
 | `DARM_DATA_DIR` | `~/.mesh-llm/darm` | Identity key (0600), ledger and memory logs. Directory is set to 0700. |
 | `DARM_CHAIN_NAME` | `darm-local-<node>` | Ledger chain name. All validators of one chain must agree. |
 | `DARM_ARCHIVE_URL` + `DARM_ARCHIVE_TOKEN_FILE` | unset | **Operator nodes only.** Mirror finalized blocks and shared memories to an archive. Both are required together (the plugin refuses to start with only the URL, and logs why); the file holds the archive's write token, mode 0600. Joining nodes leave both unset. |
+| `DARM_ARCHIVE_CA_FILE` | unset | PEM file holding the one private-CA root that vouches for the archive's HTTPS certificate (air-gapped/LAN archives). When set, public roots are not consulted. See [`ann/ca/README.md`](ann/ca/README.md). |
 | `DARM_VALIDATORS` | this node | Comma-separated DARM node ids (hex Ed25519 keys). More than one enables ledger gossip. |
 | `DARM_TRUSTED_AUTHORS` | none | Node ids whose shared memories may be injected into prompts (validators are trusted too). |
 | `DARM_REMEMBER` | `1` | Remember chat exchanges (locally unless sharing is on). |

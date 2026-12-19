@@ -132,6 +132,9 @@ pub struct DarmConfig {
     pub archive_url: Option<String>,
     /// File holding the archive's write bearer token.
     pub archive_token_file: Option<PathBuf>,
+    /// PEM root that alone vouches for the archive's HTTPS certificate
+    /// (private CA for air-gapped networks). Unset uses the system roots.
+    pub archive_ca_file: Option<PathBuf>,
     /// Join the compute pool (advertise this node's CPUs/GPUs).
     pub compute_pool: bool,
     pub form_factor: FormFactor,
@@ -178,6 +181,7 @@ impl Default for DarmConfig {
             target_latency_ms: 8_000.0,
             archive_url: None,
             archive_token_file: None,
+            archive_ca_file: None,
             compute_pool: true,
             form_factor: FormFactor::Server,
             gpus: Vec::new(),
@@ -550,6 +554,7 @@ impl DarmConfig {
                 _ => None,
             },
             archive_token_file: std::env::var_os("DARM_ARCHIVE_TOKEN_FILE").map(PathBuf::from),
+            archive_ca_file: std::env::var_os("DARM_ARCHIVE_CA_FILE").map(PathBuf::from),
             compute_pool: flag("DARM_COMPUTE_POOL", defaults.compute_pool),
             form_factor,
             gpus,
