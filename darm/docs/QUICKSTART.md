@@ -137,6 +137,33 @@ Related views: `darm_status` (ledger, memory, swarm, pheromone routes and the
 same pool/plan facts), `darm_compute_status` (pool + sessions) and the web
 console at `:3131`.
 
+## 4. A home farm (several nodes, high availability)
+
+`darm/deploy/home-farm.sh` starts an archive plus N validator nodes on one machine, wired
+together over a private mesh (loopback only; secrets stay in 0600 files). Build the two
+binaries first ([`DEVELOPER-SETUP.md`](DEVELOPER-SETUP.md#4-build)), then:
+
+```bash
+bash darm/deploy/home-farm.sh up --nodes 4        # about a minute to settle
+bash darm/deploy/home-farm.sh status              # height, finalized memories, peers, pool
+bash darm/deploy/home-farm.sh down
+```
+
+Use **4 or more validators**. Finality needs more than 2/3 of the validators, so 3 nodes stop
+finalizing as soon as one is down (`max_faulty_validators` is 0); 4 keep finalizing with one
+down. Measured with the script's setup: with 4 validators and one stopped, new memories still
+finalized on the other three and reached the archive. A validator that comes back catches up
+one block per new block rather than immediately, so give it a few writes. If a farm that
+carried an old run's state sits at height 0 for minutes, stop it and start from a fresh
+`--dir` (state is never overwritten).
+
+For nodes on **separate machines**, run the same steps by hand (section 5 of
+[`DEVELOPER-SETUP.md`](DEVELOPER-SETUP.md#5-run-a-network-on-one-machine)) with one identity
+per machine, an identical chain name and validator list everywhere, and put the archive behind
+HTTPS (private CA: [`../ann/ca/README.md`](../ann/ca/README.md)). The farm answers inference
+requests only once a model is configured (section 2); with none, `/v1/models` is empty and the
+`darm` model returns `no concrete model can serve this request`.
+
 ## Context fabric and orchestration
 
 Prompts can carry `darm://ctx/<hash>` references instead of content; the node
