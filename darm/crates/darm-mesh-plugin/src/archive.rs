@@ -18,7 +18,11 @@ pub struct ArchiveMirror {
 }
 
 impl ArchiveMirror {
-    pub fn new(base: String, token_file: Option<&Path>) -> anyhow::Result<Self> {
+    pub fn new(
+        base: String,
+        token_file: Option<&Path>,
+        ca_file: Option<&Path>,
+    ) -> anyhow::Result<Self> {
         let Some(token_file) = token_file else {
             bail!(
                 "DARM_ARCHIVE_URL is set but DARM_ARCHIVE_TOKEN_FILE is not: mirroring to an \
@@ -33,11 +37,28 @@ impl ArchiveMirror {
         if token.len() < 32 {
             bail!("archive token must be at least 32 characters");
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             // Never follow a redirect: it could carry the token elsewhere.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(ca_file) = ca_file {
+            // A private CA is the only root that may vouch for the archive, so
+            // the write token can never be presented to a public-CA look-alike.
+            let pem =
+                std::fs::read(ca_file).with_context(|| format!("reading {}", ca_file.display()))?;
+            let mut certs = reqwest::Certificate::from_pem_bundle(&pem)
+                .with_context(|| format!("{} is not a PEM certificate", ca_file.display()))?;
+            if certs.len() != 1 {
+                bail!(
+                    "{} is not a PEM certificate: it must hold exactly one root, found {}",
+                    ca_file.display(),
+                    certs.len()
+                );
+            }
+            let cert = certs.remove(0);
+            builder = builder.tls_certs_only([cert]);
+        }
+        let client = builder.build()?;
         Ok(Self {
             base,
             token,
@@ -127,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_mirror_without_a_token_explains_what_to_do() {
-        let error = ArchiveMirror::new("https://archive.example".into(), None)
+        let error = ArchiveMirror::new("https://archive.example".into(), None, None)
             .err()
             .expect("no token file is refused")
             .to_string();
@@ -140,10 +161,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("t");
         std::fs::write(&file, "short").unwrap();
-        let error = ArchiveMirror::new("https://archive.example".into(), Some(&file))
+        let error = ArchiveMirror::new("https://archive.example".into(), Some(&file), None)
             .err()
             .expect("short token is refused")
             .to_string();
         assert!(error.contains("32 characters"), "{error}");
+    }
+
+    #[test]
+    fn a_ca_file_that_is_not_a_certificate_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("t");
+        std::fs::write(&token, "x".repeat(40)).unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, "not a certificate").unwrap();
+        let error = ArchiveMirror::new("https://archive.example".into(), Some(&token), Some(&ca))
+            .err()
+            .expect("garbage CA is refused")
+            .to_string();
+        assert!(error.contains("not a PEM certificate"), "{error}");
+        let missing = dir.path().join("missing.pem");
+        assert!(
+            ArchiveMirror::new("https://a.example".into(), Some(&token), Some(&missing)).is_err()
+        );
     }
 }

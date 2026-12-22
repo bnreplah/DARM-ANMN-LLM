@@ -143,6 +143,7 @@ async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
         Some(url) => Some(archive::ArchiveMirror::new(
             url.clone(),
             config.archive_token_file.as_deref(),
+            config.archive_ca_file.as_deref(),
         )?),
         None => None,
     };

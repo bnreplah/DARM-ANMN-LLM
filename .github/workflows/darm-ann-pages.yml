@@ -10,6 +10,14 @@ name: DARM-ANN node monitor and companion (GitHub Pages)
 # with the first. Each archive must list this site's origin in
 # DARM_NODE_CORS_ORIGINS. See darm/ann/monitor/README.md and
 # darm/ann/companion/README.md.
+#
+# Private CA (LAN or air-gapped clusters): the site can also be the PUBLIC trust
+# anchor. Set the repository variables DARM_CA_ROOT_PEM (the root certificate)
+# and optionally DARM_CA_CRL_PEM (its revocation list), both from
+# `darm/ann/ca/ca-cli.mjs bundle`. The site then serves /ca/root.pem, /ca/crl.pem
+# and /ca/ca.json and pins the root's SHA-256 in config.json. The signing key
+# stays offline with the operator; this workflow never sees it. See
+# darm/ann/ca/README.md.
 
 on:
   push:
@@ -19,6 +27,7 @@ on:
       - darm/ann/companion/**
       - darm/ann/join/**
       - darm/ann/site/**
+      - darm/ann/ca/**
       - darm/ann/scripts/smoke-site.mjs
       - .github/workflows/darm-ann-pages.yml
   workflow_dispatch:
@@ -44,6 +53,7 @@ jobs:
           node-version: 22
       - run: node --test darm/ann/monitor/model.test.js darm/ann/monitor/site.test.js
       - run: node --test darm/ann/join/kit.test.js darm/ann/join/kit-cli.test.js darm/ann/scripts/smoke-site.test.mjs
+      - run: node --test darm/ann/ca/ca-cli.test.js darm/ann/ca/publish-ca.test.js darm/ann/join/trust.test.js
       - name: companion tests
         working-directory: darm/ann/companion
         run: node --test test/*.test.js
@@ -54,6 +64,10 @@ jobs:
           DARM_MONITOR_NODES: ${{ vars.DARM_MONITOR_NODES }}
           # JSON array of on-chain registries, printed by contracts/scripts/deploy.mjs.
           DARM_ONCHAIN_REGISTRIES: ${{ vars.DARM_ONCHAIN_REGISTRIES }}
+          # PUBLIC trust anchor of the cluster's private CA (root certificate and its
+          # CRL). Never put a key here: publish-ca.mjs refuses anything with key material.
+          DARM_CA_ROOT_PEM: ${{ vars.DARM_CA_ROOT_PEM }}
+          DARM_CA_CRL_PEM: ${{ vars.DARM_CA_CRL_PEM }}
         run: |
           set -euo pipefail
           mkdir -p _site/companion _site/join
@@ -71,6 +85,7 @@ jobs:
           jq -n --arg nodes "${DARM_MONITOR_NODES:-}" \
             '{archive: ($nodes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (.[0] // ""))}' \
             > _site/companion/config.json
+          node darm/ann/ca/publish-ca.mjs --out _site/ca --config _site/config.json
           cp _site/config.json _site/join/config.json
           # Site-wide 404 that routes visitors to the join page. The base path
           # is the repository name (project Pages live under /<repo>/).
