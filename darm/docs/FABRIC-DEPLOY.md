@@ -78,19 +78,20 @@ only, keeps keys, config and data in the `darm-data` volume and takes no secrets
 read plus the same chain name and validator set as the node:
 
 ```sh
-bash ../ann/scripts/gen-token.sh secrets/write_token
-sudo chown 10001:10001 secrets/write_token         # the file is 0600; the container runs as 10001
+sh tls-setup.sh                                    # private CA, 30-day certificate, write token in secrets/
 export DARM_CHAIN_NAME=my-mesh
 docker compose up -d darm                          # then read the node id:
 docker compose exec -T darm curl -s -X POST -H 'Content-Type: application/json' -d '{}' \
   http://127.0.0.1:3131/api/plugins/darm/tools/darm_status
 export DARM_VALIDATORS=<node_id>
-docker compose --profile archive up -d
+docker compose -f compose.yml -f compose.tls.yml --profile archive up -d
 ```
 
-The node sends its write token only to an `https://` or loopback `DARM_ARCHIVE_URL`, so the two
-containers are not linked by default: put a TLS proxy in front of the archive, then set
-`DARM_ARCHIVE_URL` and `DARM_ARCHIVE_TOKEN_FILE` on the node.
+The node sends its write token only to an `https://` or loopback `DARM_ARCHIVE_URL`, so
+`compose.tls.yml` puts a TLS proxy in front of the archive and points the node at it. The node
+trusts only the private CA for that connection; its key stays in `~/.darm-ca`. Memories leave
+the node only with `DARM_SHARE=1` and `"share": true`. The certificate lasts 30 days: run
+`tls-setup.sh` again and recreate `archive-tls`.
 
 ## Smoke test
 

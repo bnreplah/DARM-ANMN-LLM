@@ -28,11 +28,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/darm-e2e.XXXXXX")
 DARM_IMAGE=$image
 export DARM_IMAGE
 compose() {
-  if [ -n "$extra" ]; then
-    docker compose -p "$project" --project-directory "$work" -f "$work/compose.yml" -f "$extra" --profile archive "$@"
-  else
-    docker compose -p "$project" --project-directory "$work" -f "$work/compose.yml" --profile archive "$@"
-  fi
+  docker compose -p "$project" --project-directory "$work" -f "$work/compose.yml" -f "$work/compose.tls.yml" \
+    ${extra:+-f "$extra"} --profile archive "$@"
 }
 
 cleanup() {
@@ -51,16 +48,17 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 mkdir -p "$work/build" "$work/secrets"
-cp -R "$kit/compose.yml" "$kit/Dockerfile" "$kit/.dockerignore" "$kit/presets" "$work/"
+cp -R "$kit/compose.yml" "$kit/compose.tls.yml" "$kit/nginx-archive.conf" "$kit/tls-setup.sh" "$kit/Dockerfile" "$kit/.dockerignore" "$kit/presets" "$work/"
 # The archive's build context is the repository; the copy lives elsewhere.
 sed "s|context: ../..|context: $repo|" "$kit/compose.yml" > "$work/compose.yml"
 strip -o "$work/build/mesh-llm" "$binary" 2>/dev/null || cp "$binary" "$work/build/mesh-llm"
 # shellcheck disable=SC2086 # DOCKER_BUILD_ARGS is a list of options (proxy settings, for example)
 docker build -q ${DOCKER_BUILD_ARGS:-} -t "$image" "$work" >/dev/null || die "the node image does not build"
 
-# Same steps as the documented ones: a 0600 token owned by the archive's uid.
-bash "$repo/darm/ann/scripts/gen-token.sh" "$work/secrets/write_token" >/dev/null
-docker run --rm --user 0 -v "$work/secrets:/s" "$image" chown 10001:10001 /s/write_token
+# Same step as the documented one: CA, certificate and token in secrets/.
+DARM_REPO=$repo DARM_CA_DIR=$work/ca sh "$work/tls-setup.sh" >/dev/null || die "tls-setup.sh failed"
+DARM_SHARE=1
+export DARM_SHARE
 
 if [ -n "${ARCHIVE_IMAGE:-}" ]; then
   docker tag "$ARCHIVE_IMAGE" "$project-darm-archive"
@@ -106,15 +104,27 @@ code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:9337/v1/mode
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3131/api/plugins/darm/tools/darm_status)
 [ "$code" = 403 ] || die "a tool call through the published port returned $code, not 403"
 
+# A shared memory reaches the archive over TLS (the node mirrors every 30 seconds).
+compose exec -T darm curl -s -f -m 10 -o /dev/null -X POST -H 'Content-Type: application/json' \
+  -d '{"content":"compose e2e: mirrored over TLS","share":true}' \
+  http://127.0.0.1:3131/api/plugins/darm/tools/darm_memory_store || die "storing a memory failed"
+tries=0
+until printf 'header = "Authorization: Bearer %s"\n' "$(compose exec -T darm cat /run/secrets/write_token)" |
+  curl -s -m 5 -K - http://127.0.0.1:8088/v1/memories | grep -q '[0-9a-f]\{64\}'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || die "the memory did not reach the archive"
+  sleep 1
+done
+
 # Writes to the archive need the token.
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '[]' http://127.0.0.1:8088/v1/ledger/blocks)
 [ "$code" = 401 ] || die "an archive write without a token returned $code, not 401"
 
-for service in darm darm-archive; do
+for service in darm darm-archive archive-tls; do
   id=$(compose ps -q "$service")
   state=$(docker inspect -f '{{.State.Status}} {{.RestartCount}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.Config.User}}' "$id")
   [ "$state" = "running 0 true [ALL] 10001:10001" ] || die "$service: unexpected state: $state"
-  if docker port "$id" | grep -v -- '-> 127\.0\.0\.1:'; then die "$service publishes a non-loopback port"; fi
+  if docker port "$id" | grep -v -- '-> 127\.0\.0\.1:' | grep .; then die "$service publishes a non-loopback port"; fi
 done
 
 # State survives a restart: same node id.

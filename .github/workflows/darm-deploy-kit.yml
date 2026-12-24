@@ -16,6 +16,7 @@ on:
       - 'darm/deploy/**'
       - 'darm/crates/darm-mesh-plugin/**'
       - 'darm/ann/deploy/docker/**'
+      - 'darm/ann/ca/**'
       - '.github/workflows/darm-deploy-kit.yml'
 
 permissions:
