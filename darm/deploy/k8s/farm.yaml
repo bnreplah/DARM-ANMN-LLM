@@ -1,0 +1,284 @@
+# DARM-ANN-LLM on Kubernetes / k3s: every container is its own signed identity and a
+# node of one private mesh. Apply with farm.sh (it creates the secrets this file
+# refers to and substitutes the image); see README.md.
+#
+#   darm-validator  StatefulSet, fixed size (>= 4 tolerates one fault). Each replica
+#                   runs under a pre-registered Ed25519 key (Secret darm-validator-keys).
+#   darm-worker     Deployment, scale freely. Each pod creates its OWN key on start.
+#   (optional) archive.yaml adds a verifying, non-voting archive replica.
+#
+# Posture: restricted Pod Security, non-root, read-only root filesystem, no
+# capabilities, no service-account token, default-deny NetworkPolicy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: darm
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# DARM_CHAIN_NAME / DARM_VALIDATORS are written by `farm.sh apply` from the keys it generated.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: darm-chain
+  namespace: darm
+data:
+  DARM_CHAIN_NAME: "REPLACED_BY_FARM_SH"
+  DARM_VALIDATORS: "REPLACED_BY_FARM_SH"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: darm
+  namespace: darm
+automountServiceAccountToken: false
+---
+# Headless: stable per-replica DNS for the validators.
+apiVersion: v1
+kind: Service
+metadata:
+  name: darm-validator
+  namespace: darm
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: darm-validator}
+  ports:
+    - {name: console, port: 3131}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: darm-validator
+  namespace: darm
+spec:
+  serviceName: darm-validator
+  replicas: 4
+  podManagementPolicy: Parallel # validators must come up together (see QUICKSTART, home farm)
+  selector:
+    matchLabels: {app.kubernetes.io/name: darm-validator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: darm-validator, darm.io/role: mesh, darm.io/layer: validators}
+    spec:
+      serviceAccountName: darm
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: darm-validator}
+      containers:
+        - name: node
+          image: IMAGE_PLACEHOLDER
+          envFrom:
+            - configMapRef: {name: darm-chain}
+          env:
+            - {name: DARM_ROLE, value: validator}
+            - {name: DARM_DATA_DIR, value: /var/lib/darm}
+            - {name: DARM_IDENTITY_DIR, value: /run/darm/identity}
+            - {name: DARM_INVITE_FILE, value: /run/darm/invite/token}
+            # Optional archive mirror (archive.yaml). The plugin only accepts an https://
+            # URL (the write token travels on it); the private-CA root comes from a secret.
+            - name: DARM_ARCHIVE_URL
+              valueFrom: {configMapKeyRef: {name: darm-archive-config, key: url, optional: true}}
+            - {name: DARM_ARCHIVE_TOKEN_FILE, value: /run/darm/archive/token}
+            - {name: DARM_ARCHIVE_CA_FILE, value: /run/darm/archive-ca/root.pem}
+            - {name: DARM_SHARE, value: "1"}
+          ports:
+            - {name: mesh, containerPort: 3131}
+          startupProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:3131/api/status >/dev/null"]}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:3131/api/status >/dev/null"]}
+            periodSeconds: 30
+            failureThreshold: 4
+          readinessProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:3131/api/status >/dev/null"]}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 4Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/darm}
+            - {name: tmp, mountPath: /tmp}
+            - {name: identity, mountPath: /run/darm/identity, readOnly: true}
+            - {name: invite, mountPath: /run/darm/invite, readOnly: true}
+            - {name: archive-token, mountPath: /run/darm/archive, readOnly: true}
+            - {name: archive-ca, mountPath: /run/darm/archive-ca, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: identity
+          secret: {secretName: darm-validator-keys, defaultMode: 0400}
+        - name: invite
+          secret: {secretName: darm-invite, optional: true, defaultMode: 0400}
+        - name: archive-token
+          secret: {secretName: darm-archive-write-token, optional: true, defaultMode: 0400}
+        - name: archive-ca
+          secret: {secretName: darm-archive-ca, optional: true, defaultMode: 0444}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 20Gi}}
+---
+# Losing more than one validator at a time stops finality (4 validators tolerate 1).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: darm-validator
+  namespace: darm
+spec:
+  minAvailable: 3
+  selector:
+    matchLabels: {app.kubernetes.io/name: darm-validator}
+---
+# Workers: cattle. Each pod's identity is its own key on an ephemeral volume, so a
+# replaced pod is a new node; scale with `farm.sh scale-workers N` or the HPA below.
+# Add a model with args (see README.md). Copy this block with another name/label for
+# further layers (for example darm-agent-layer-2).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: darm-worker
+  namespace: darm
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: darm-worker}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: darm-worker, darm.io/role: mesh, darm.io/layer: workers}
+    spec:
+      serviceAccountName: darm
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: node
+          image: IMAGE_PLACEHOLDER
+          envFrom:
+            - configMapRef: {name: darm-chain}
+          env:
+            - {name: DARM_ROLE, value: worker}
+            - {name: DARM_DATA_DIR, value: /var/lib/darm}
+            - {name: DARM_INVITE_FILE, value: /run/darm/invite/token}
+            - {name: DARM_SHARE, value: "1"}
+            # The OpenAI API (9337) is reachable in-cluster; the console (3131) is
+            # not: it reveals the mesh invite, and NetworkPolicy only opens 9337.
+            - {name: DARM_LISTEN_ALL, value: "1"}
+          ports:
+            - {name: openai, containerPort: 9337}
+          startupProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:3131/api/status >/dev/null"]}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:3131/api/status >/dev/null"]}
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 8Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/darm}
+            - {name: tmp, mountPath: /tmp}
+            - {name: invite, mountPath: /run/darm/invite, readOnly: true}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 20Gi}
+        - name: tmp
+          emptyDir: {}
+        - name: invite
+          secret: {secretName: darm-invite, optional: true, defaultMode: 0400}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: darm-worker
+  namespace: darm
+spec:
+  selector: {app.kubernetes.io/name: darm-worker}
+  ports:
+    - {name: openai, port: 9337, targetPort: openai}
+---
+# Needs metrics-server (bundled with k3s).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: darm-worker
+  namespace: darm
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: darm-worker}
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: darm
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Mesh pods (validators and workers): talk to each other (QUIC/UDP and TCP) and to
+# DNS. Internet egress is NOT granted: the mesh runs on pod IPs.
+# If you want the public relays as a fallback path, add an egress rule here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: darm-mesh
+  namespace: darm
+spec:
+  podSelector:
+    matchLabels: {darm.io/role: mesh}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {darm.io/role: mesh}
+    # In-cluster callers of the OpenAI API: only pods you label darm.io/client=true,
+    # and only port 9337 (never the console).
+    - from:
+        - podSelector:
+            matchLabels: {darm.io/client: "true"}
+      ports:
+        - {port: 9337, protocol: TCP}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {darm.io/role: mesh}
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}

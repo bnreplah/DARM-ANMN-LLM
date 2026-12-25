@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1.7
+# DARM-ANN-LLM node image: mesh-llm (headless, DARM plugin built in) + darm-node.
+# One image for every role. The container's identity is its own key (entrypoint.sh).
+#
+#   docker build -f darm/deploy/container/Dockerfile.node -t darm-ann-llm:local .   # from the repo root
+#
+# This is the CPU, headless build (no web UI, no GPU runtime). For GPU nodes build
+# the runtime variants the mesh/ tree documents and keep this entrypoint.
+# Pin both base images by digest (image@sha256:...) before production use.
+# Not built in the environment this file was written in (no container engine);
+# entrypoint.sh itself is tested with the real binaries: tests/entrypoint_test.sh.
+
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      cmake ninja-build pkg-config libssl-dev libdbus-1-dev python3 build-essential git \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+ENV RUSTC_WRAPPER=""
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --locked --release -p mesh-llm --no-default-features \
+ && (cd darm/ann/server && cargo build --locked --release -p darm-node) \
+ && install -Dm755 target/release/mesh-llm /out/mesh-llm \
+ && install -Dm755 darm/ann/server/target/release/darm-node /out/darm-node
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl libstdc++6 libgomp1 libssl3 libdbus-1-3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 darm \
+    && useradd --system --uid 10001 --gid darm --home-dir /var/lib/darm --shell /usr/sbin/nologin darm \
+    && install -d -o darm -g darm -m 0700 /var/lib/darm
+COPY --from=build /out/mesh-llm /out/darm-node /usr/local/bin/
+COPY darm/deploy/container/entrypoint.sh /usr/local/bin/darm-entrypoint
+USER 10001:10001
+ENV DARM_DATA_DIR=/var/lib/darm HOME=/var/lib/darm/home
+VOLUME ["/var/lib/darm"]
+EXPOSE 9337 3131
+# The console answers on loopback unless DARM_LISTEN_ALL=1; probe from inside.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=60s \
+  CMD curl -fsS http://127.0.0.1:${DARM_CONSOLE_PORT:-3131}/api/status >/dev/null || exit 1
+ENTRYPOINT ["darm-entrypoint"]

@@ -164,6 +164,12 @@ HTTPS (private CA: [`../ann/ca/README.md`](../ann/ca/README.md)). The farm answe
 requests only once a model is configured (section 2); with none, `/v1/models` is empty and the
 `darm` model returns `no concrete model can serve this request`.
 
+### Containers, k3s and Kubernetes
+
+Each container can be its own signed identity and a node of the mesh: validators run under
+keys you registered, workers make their own and can be scaled freely. See
+[`../deploy/k8s/README.md`](../deploy/k8s/README.md) (Kubernetes, k3s, Compose, Podman).
+
 ## Context fabric and orchestration
 
 Prompts can carry `darm://ctx/<hash>` references instead of content; the node

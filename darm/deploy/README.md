@@ -17,6 +17,7 @@ sh smoke.sh                           # against a running node on 127.0.0.1:3131
 | `compose.yml` | one hardened container (plus an optional archive), loopback ports only; set `DARM_IMAGE` |
 | `quickstart.sh` | prepares directories and settings; starts nothing, downloads nothing |
 | `home-farm.sh` | start/status/stop a multi-validator farm plus archive on one machine (needs `mesh-llm` and `darm-node` on PATH) |
+| `container/`, `k8s/` | image, entrypoint, Compose and Kubernetes/k3s manifests: each container is its own signed identity (see `k8s/README.md`) |
 | `smoke.sh` | status, context put, context resolve against a loopback URL |
 | `tests/preset_lint.sh` | keys, ceilings, secret-like names, loopback ports, script hygiene |
 | `tests/compose_e2e.sh` | builds the image, starts `compose.yml` with the archive and checks both |
