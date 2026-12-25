@@ -15,6 +15,7 @@ sh smoke.sh                           # against a running node on 127.0.0.1:3131
 | `presets/{pi,laptop,vps,gpu}.env` | plain `KEY=VALUE` settings; starting points, not measured |
 | `compose.yml` | one hardened container, loopback ports only; set `DARM_IMAGE` yourself |
 | `quickstart.sh` | prepares directories and settings; starts nothing, downloads nothing |
+| `home-farm.sh` | start/status/stop a multi-validator farm plus archive on one machine (needs `mesh-llm` and `darm-node` on PATH) |
 | `smoke.sh` | status, context put, context resolve against a loopback URL |
 | `tests/preset_lint.sh` | keys, ceilings, secret-like names, loopback ports, script hygiene |
 
