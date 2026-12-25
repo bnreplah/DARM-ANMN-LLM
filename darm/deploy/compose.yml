@@ -1,15 +1,25 @@
 # DARM node (mesh-llm with the DARM plugin) on one machine, hardened.
 #
 #   cd darm/deploy
-#   export DARM_IMAGE=<an image you built or trust that has mesh-llm on PATH>
+#   mkdir -p build && cp <your mesh-llm binary> build/mesh-llm
+#   docker build -t darm-node:local .
+#   export DARM_IMAGE=darm-node:local
 #   DARM_PRESET=laptop docker compose up -d        # pi | laptop | vps | gpu
-#   sh smoke.sh
+#   docker compose exec -T darm sh -s < smoke.sh
 #
-# No image is built or pushed by this repository for the node itself: set
-# DARM_IMAGE yourself (see FABRIC-DEPLOY.md). This file was linted, not run.
+# The smoke test runs inside the container on purpose: the node accepts plugin
+# tool calls and other management requests only from its own loopback, and a
+# request through a published port arrives from the bridge address (HTTP 403).
+# The OpenAI API (9337) and the console's read-only routes work from the host.
+#
+# This repository publishes no node image: DARM_IMAGE is yours to build (see
+# Dockerfile and FABRIC-DEPLOY.md) or choose. CI starts this file and runs
+# smoke.sh against it.
 #
 # Everything binds to loopback. To reach the node from other machines put a
 # TLS proxy in front of it; do not change the port mappings to 0.0.0.0.
+# `--listen-all` only makes the node listen on the container's own interface,
+# which is what the loopback port mappings forward to.
 # Secrets use compose `secrets:` files (mode 0600), never `environment:`.
 
 name: darm
@@ -17,11 +27,16 @@ name: darm
 services:
   darm:
     image: ${DARM_IMAGE:?set DARM_IMAGE to an image that contains mesh-llm}
-    command: ["mesh-llm", "serve", "--port", "9337", "--console", "3131"]
+    command: ["mesh-llm", "serve", "--port", "9337", "--console", "3131", "--listen-all"]
     env_file:
       - presets/${DARM_PRESET:-laptop}.env
     environment:
-      DARM_DATA_DIR: /var/lib/darm
+      DARM_DATA_DIR: /var/lib/darm/data
+      # The root filesystem is read-only; keys and config (~/.mesh-llm) live in the volume too.
+      HOME: /var/lib/darm
+      # Empty means the node's own defaults; the archive needs both set.
+      DARM_CHAIN_NAME: ${DARM_CHAIN_NAME:-}
+      DARM_VALIDATORS: ${DARM_VALIDATORS:-}
     volumes:
       - darm-data:/var/lib/darm
     ports:
@@ -38,15 +53,22 @@ services:
     restart: unless-stopped
     networks: [darm]
 
-  # Optional archive node (existing darm-node). Enable with:
+  # Optional archive node (existing darm-node). It needs a token readable by its
+  # user and the same chain name and validators as the node:
+  #   bash ../ann/scripts/gen-token.sh secrets/write_token
+  #   sudo chown 10001:10001 secrets/write_token
+  #   export DARM_CHAIN_NAME=my-mesh DARM_VALIDATORS=<node_id from darm_status>
   #   docker compose --profile archive up -d
-  # Needs ./secrets/write_token (create it with darm/ann/scripts/gen-token.sh).
+  # The node only pushes to an https:// or loopback DARM_ARCHIVE_URL. To link
+  # these two containers over TLS: sh tls-setup.sh, then add -f compose.tls.yml.
   darm-archive:
     profiles: [archive]
     build:
       context: ../..
       dockerfile: darm/ann/deploy/docker/Dockerfile.darm-node
     environment:
+      DARM_CHAIN_NAME: ${DARM_CHAIN_NAME:-}
+      DARM_VALIDATORS: ${DARM_VALIDATORS:-}
       DARM_NODE_WRITE_TOKEN_FILE: /run/secrets/write_token
     secrets: [write_token]
     volumes:

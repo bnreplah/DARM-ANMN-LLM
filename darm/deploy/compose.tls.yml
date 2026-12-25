@@ -1,0 +1,49 @@
+# Links the node to the archive over TLS. Run `sh tls-setup.sh` first (it writes
+# secrets/), then:
+#
+#   docker compose -f compose.yml -f compose.tls.yml --profile archive up -d
+#
+# The node sends its write token only over https, and trusts only the private CA
+# in secrets/ca.pem for that connection. The proxy publishes no port.
+# The certificate lasts 30 days: run tls-setup.sh again, then
+# `docker compose ... up -d --force-recreate archive-tls`.
+
+services:
+  darm:
+    environment:
+      DARM_ARCHIVE_URL: https://archive.darm.lan:8443
+      DARM_ARCHIVE_TOKEN_FILE: /run/secrets/write_token
+      DARM_ARCHIVE_CA_FILE: /run/secrets/archive_ca
+      # 1 lets memories stored with "share": true leave the node (and reach the archive).
+      DARM_SHARE: ${DARM_SHARE:-0}
+    secrets: [write_token, archive_ca]
+
+  archive-tls:
+    profiles: [archive]
+    image: ${DARM_TLS_PROXY_IMAGE:-nginxinc/nginx-unprivileged:1.28-alpine}
+    user: "10001:10001"
+    entrypoint: ["nginx", "-c", "/etc/nginx/darm.conf", "-g", "daemon off;"]
+    volumes:
+      - ./nginx-archive.conf:/etc/nginx/darm.conf:ro
+    secrets: [tls_cert, tls_key]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 128m
+    restart: unless-stopped
+    depends_on: [darm-archive]
+    networks:
+      darm:
+        aliases: [archive.darm.lan]
+
+secrets:
+  archive_ca:
+    file: ./secrets/ca.pem
+  tls_cert:
+    file: ./secrets/server.pem
+  tls_key:
+    file: ./secrets/server.key

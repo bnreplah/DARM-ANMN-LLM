@@ -1,0 +1,52 @@
+name: DARM-ANN deploy kit (compose)
+
+# Builds the node from this checkout, puts it in the image from
+# darm/deploy/Dockerfile, starts darm/deploy/compose.yml (node + archive) with
+# its hardening on, and runs smoke.sh against it.
+#
+# Compiling the node takes a while, so this runs when the kit or the plugin
+# changes, weekly and on demand, not on every pull request.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 * * 2"
+  pull_request:
+    paths:
+      - 'darm/deploy/**'
+      - 'darm/crates/darm-mesh-plugin/**'
+      - 'darm/ann/deploy/docker/**'
+      - 'darm/ann/ca/**'
+      - '.github/workflows/darm-deploy-kit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darm-deploy-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The upstream .cargo/config.toml wraps rustc with sccache, which these
+  # runners do not install. An empty wrapper disables it.
+  RUSTC_WRAPPER: ""
+
+jobs:
+  compose:
+    name: compose up + smoke
+    # Pinned: the image base (Ubuntu 24.04) must not have an older glibc than
+    # the system that builds the binary.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+      - name: build the node
+        run: cargo build --locked -p mesh-llm --no-default-features
+      - name: compose up and smoke test
+        run: sh darm/deploy/tests/compose_e2e.sh target/debug/mesh-llm

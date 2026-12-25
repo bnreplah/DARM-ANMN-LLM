@@ -47,27 +47,57 @@ uses a key that `config.rs` does not read.
 ## Docker compose
 
 ```sh
-export DARM_IMAGE=<an image you built or trust, with mesh-llm on PATH>
-DARM_PRESET=laptop docker compose -f darm/deploy/compose.yml up -d
-sh darm/deploy/smoke.sh
+cargo build --release --locked -p mesh-llm --no-default-features   # see "Which build" below
+mkdir -p darm/deploy/build && cp target/release/mesh-llm darm/deploy/build/
+docker build -t darm-node:local darm/deploy
+cd darm/deploy && export DARM_IMAGE=darm-node:local
+DARM_PRESET=laptop docker compose up -d
+docker compose exec -T darm sh -s < smoke.sh
 ```
 
 This repository publishes no node image, so `DARM_IMAGE` is required (compose refuses to start
-without it). The service is `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, pid and memory
-limited, publishes `127.0.0.1:9337` and `127.0.0.1:3131` only, keeps state in the `darm-data`
-volume and takes no secrets from `environment:`. The optional `archive` profile adds the existing
-`darm-node` (needs `secrets/write_token`, made with `darm/ann/scripts/gen-token.sh`). To expose the
-node, put a TLS reverse proxy in front; do not edit the port mappings. Unverified: that the image
-you choose binds the ports inside the container the way the mapping assumes, and how compose
-treats a missing secret file for a disabled profile.
+without it). The service runs as uid 10001 and is `read_only`, `cap_drop: [ALL]`,
+`no-new-privileges`, pid and memory limited. It publishes `127.0.0.1:9337` and `127.0.0.1:3131`
+only, keeps keys, config and data in the `darm-data` volume and takes no secrets from
+`environment:`. To expose the node, put a TLS reverse proxy in front; do not edit the port mappings.
+
+**Limits to know first**
+
+- *Tool calls work only inside the container.* The node accepts plugin tools and other management
+  requests only from its own loopback. Through a published port the caller is the bridge address,
+  so `http://127.0.0.1:3131/api/plugins/...` answers 403 from the host. Use
+  `docker compose exec darm curl ...`. Do not add a relay in the container: it would make every
+  caller look local. The OpenAI API and the console's read-only routes work from the host.
+- *Which build.* `--no-default-features` links the CPU runtime into the binary (and leaves out the
+  web console). A default build downloads a native runtime at first start, and stops when no
+  published runtime matches the checkout.
+- *A volume created by a root image* is not writable by uid 10001; the node then stops with
+  `Permission denied`. Change its ownership or start with a new volume.
+
+**Archive (optional profile).** It adds the existing `darm-node`, and needs a token its user can
+read plus the same chain name and validator set as the node:
+
+```sh
+sh tls-setup.sh                                    # private CA, 30-day certificate, write token in secrets/
+export DARM_CHAIN_NAME=my-mesh
+docker compose up -d darm                          # then read the node id:
+docker compose exec -T darm curl -s -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://127.0.0.1:3131/api/plugins/darm/tools/darm_status
+export DARM_VALIDATORS=<node_id>
+docker compose -f compose.yml -f compose.tls.yml --profile archive up -d
+```
+
+The node sends its write token only to an `https://` or loopback `DARM_ARCHIVE_URL`, so
+`compose.tls.yml` puts a TLS proxy in front of the archive and points the node at it. The node
+trusts only the private CA for that connection; its key stays in `~/.darm-ca`. Memories leave
+the node only with `DARM_SHARE=1` and `"share": true`. The certificate lasts 30 days: run
+`tls-setup.sh` again and recreate `archive-tls`.
 
 ## Smoke test
 
 `smoke.sh` calls `darm_status`, `darm_context_put` and `darm_context_resolve` on a loopback URL
-(it refuses anything else) and exits non-zero on any failure. Context namespaces are closed by
-default: if `put` is denied, allow the namespace (default `smoke`, or `--namespace`) for the
-operator in the file named by `DARM_CTX_POLICY_FILE`, or run `--no-ctx` for the status check only.
-It was exercised only against a mock server here, not a real node.
+(it refuses anything else) and exits non-zero on any failure. `--no-ctx` runs the status check
+only. For a container, run it inside: `docker compose exec -T darm sh -s < smoke.sh`.
 
 ## Joining and growing
 
@@ -90,5 +120,6 @@ The vector store has no migration yet (only version 1 exists). Rollback: stop th
 `sh darm/deploy/tests/preset_lint.sh` (and `--self-test`, which feeds 11 deliberately broken kits
 and requires each to be rejected) plus `shellcheck -s sh` on every script. shellcheck is not
 installed in the build sandbox by default; it was run from a pip-installed copy (shellcheck 0.11.0,
-no findings). Not verified: Raspberry Pi or other hardware, the sizing numbers, Windows (the scripts
+no findings). `tests/compose_e2e.sh` runs the compose kit for real, here and in the
+`darm-deploy-kit` workflow. Not verified: GPU images, Raspberry Pi or other hardware, the sizing numbers, Windows (the scripts
 are POSIX `sh` for Linux and macOS only).

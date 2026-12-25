@@ -180,11 +180,11 @@ lint_kit() {
     case "$file" in */pi.env|*/laptop.env|*/vps.env|*/gpu.env) ;; *) lint_preset "$file" ;; esac
   done
   lint_compose "$kit/compose.yml"
-  for script in quickstart.sh smoke.sh tests/preset_lint.sh; do
+  for script in quickstart.sh smoke.sh tests/preset_lint.sh tests/compose_e2e.sh; do
     lint_script "$kit/$script"
   done
   if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -s sh "$kit/quickstart.sh" "$kit/smoke.sh" "$kit/tests/preset_lint.sh" || fail "shellcheck reported problems"
+    shellcheck -s sh "$kit/quickstart.sh" "$kit/smoke.sh" "$kit/tests/preset_lint.sh" "$kit/tests/compose_e2e.sh" || fail "shellcheck reported problems"
   else
     printf 'note: shellcheck is not installed; skipped\n'
   fi
@@ -202,7 +202,7 @@ if [ "${1:-}" = "--self-test" ]; then
     mkdir -p "$tmp/kit"
     cp -R "$kit/presets" "$kit/compose.yml" "$kit/quickstart.sh" "$kit/smoke.sh" "$tmp/kit/"
     mkdir -p "$tmp/kit/tests"
-    cp "$kit/tests/preset_lint.sh" "$tmp/kit/tests/"
+    cp "$kit/tests/preset_lint.sh" "$kit/tests/compose_e2e.sh" "$tmp/kit/tests/"
     sed -i.bak "$2" "$tmp/kit/$3"
     rm -f "$tmp/kit/$3.bak"
     if sh "$tmp/kit/tests/preset_lint.sh" "$tmp/kit" >/dev/null 2>&1; then
