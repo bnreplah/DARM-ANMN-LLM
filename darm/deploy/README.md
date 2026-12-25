@@ -3,6 +3,21 @@
 Presets, a hardened compose file and two scripts for running one DARM node. See
 [`../docs/FABRIC-DEPLOY.md`](../docs/FABRIC-DEPLOY.md) for the full story and limits.
 
+## Try it on a laptop (Linux or macOS)
+
+```sh
+git clone https://github.com/bnreplah/DARM-ANMN-LLM && cd DARM-ANMN-LLM
+bash darm/deploy/laptop.sh all        # check, build (~10 min first time), start 4 validators, verify
+bash darm/deploy/laptop.sh down       # stop it
+```
+
+Needs Rust, cmake, a C/C++ compiler, git, curl and Node 22+; about 15 GB of disk. Everything binds to
+loopback, nothing is installed or downloaded, and `verify` exits 0 only when the farm formed, a shared
+memory finalized on every validator, the archive mirrored it, every node has its own identity and no
+secret is on a command line. With no model configured the OpenAI endpoint is empty; see
+[`../docs/QUICKSTART.md`](../docs/QUICKSTART.md) to add one. To continue with Claude Code, open the
+repository there: `CLAUDE.md`, `darm/CLAUDE.md` and the `darm-farm` skill carry the run, test and deploy steps.
+
 ```sh
 sh quickstart.sh --preset laptop      # writes ~/.config/darm/node.env, prints the next commands
 sh tests/preset_lint.sh               # lint presets, compose and scripts
