@@ -1,4 +1,8 @@
 # DARM-ANN on Kubernetes: archive node + DARM-ANN-LLM mesh nodes.
+# NOTE: the mesh-node StatefulSet below runs `serve --auto`, which joins the best
+# discovered PUBLIC mesh, and has no way to be given the validators' identities.
+# For a farm of nodes that are their own signed identities on a PRIVATE mesh, use
+# darm/deploy/k8s (farm.yaml and farm.sh). This file remains for the archive node.
 #
 # Before applying:
 #   kubectl create namespace darm --dry-run=client -o yaml | kubectl apply -f -

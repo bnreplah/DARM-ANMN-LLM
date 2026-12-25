@@ -1,0 +1,80 @@
+# DARM-ANN-LLM farm with Docker Compose or Podman (`podman compose`): every container
+# is its own signed identity. 4 validators with pre-registered keys + scalable workers
+# that make their own. Loopback only; secrets are files, never environment values.
+#
+#   # 1. identities and the chain definition (once, keep ./farm private and out of git)
+#   mkdir -p farm/invite && chmod 700 farm
+#   for i in 0 1 2 3; do darm-node keygen --out farm/identity-$i > farm/id-$i; done
+#   chmod 444 farm/identity-*   # the container runs as uid 10001 and must read its bind-mounted key;
+#                                # ./farm stays 0700, so only you (and the containers) can reach them
+#   printf 'DARM_CHAIN_NAME=homelab\nDARM_VALIDATORS=%s\n' "$(cat farm/id-0 farm/id-1 farm/id-2 farm/id-3 | paste -sd,)" > farm/chain.env
+#   # 2. start the seed, publish its invite, start the rest
+#   export DARM_IMAGE=darm-ann-llm:local            # docker build -f darm/deploy/container/Dockerfile.node -t "$DARM_IMAGE" .
+#   docker compose -f darm/deploy/container/compose.farm.yml up -d validator-0
+#   sleep 20; docker compose -f darm/deploy/container/compose.farm.yml logs validator-0 \
+#     | sh darm/deploy/container/extract-invite.sh farm/invite/token
+#   docker compose -f darm/deploy/container/compose.farm.yml up -d --scale worker=3
+#
+# Run from the repository root so ./farm resolves. Not run here (no container engine);
+# the entrypoint it relies on is tested: tests/entrypoint_test.sh.
+name: darm-farm
+
+x-node: &node
+  image: ${DARM_IMAGE:?set DARM_IMAGE (see the header)}
+  env_file: [farm/chain.env]
+  read_only: true
+  tmpfs: ["/tmp:size=256m,nosuid,nodev"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 1024
+  restart: unless-stopped
+  networks: [mesh]
+  volumes:
+    - ./farm/invite:/run/darm/invite:ro
+
+x-validator-env: &validator-env
+  DARM_ROLE: validator
+  DARM_INVITE_FILE: /run/darm/invite/token
+  DARM_SHARE: "1"
+
+services:
+  validator-0:
+    <<: *node
+    environment: {<<: *validator-env, DARM_ORDINAL: "0", DARM_IDENTITY_FILE: /run/secrets/identity-0}
+    secrets: [identity-0]
+    volumes: ["v0:/var/lib/darm", "./farm/invite:/run/darm/invite:ro"]
+    ports: ["127.0.0.1:9337:9337", "127.0.0.1:3131:3131"]
+  validator-1:
+    <<: *node
+    environment: {<<: *validator-env, DARM_ORDINAL: "1", DARM_IDENTITY_FILE: /run/secrets/identity-1}
+    secrets: [identity-1]
+    volumes: ["v1:/var/lib/darm", "./farm/invite:/run/darm/invite:ro"]
+  validator-2:
+    <<: *node
+    environment: {<<: *validator-env, DARM_ORDINAL: "2", DARM_IDENTITY_FILE: /run/secrets/identity-2}
+    secrets: [identity-2]
+    volumes: ["v2:/var/lib/darm", "./farm/invite:/run/darm/invite:ro"]
+  validator-3:
+    <<: *node
+    environment: {<<: *validator-env, DARM_ORDINAL: "3", DARM_IDENTITY_FILE: /run/secrets/identity-3}
+    secrets: [identity-3]
+    volumes: ["v3:/var/lib/darm", "./farm/invite:/run/darm/invite:ro"]
+
+  # Scale with --scale worker=N. No volume: each container makes its own identity on
+  # its throwaway filesystem layer (a tmpfs), so a replaced container is a new node.
+  worker:
+    <<: *node
+    environment:
+      DARM_ROLE: worker
+      DARM_INVITE_FILE: /run/darm/invite/token
+      DARM_SHARE: "1"
+    tmpfs: ["/tmp:size=256m,nosuid,nodev", "/var/lib/darm:size=2g,uid=10001,gid=10001,mode=0700"]
+
+secrets:
+  identity-0: {file: ./farm/identity-0}
+  identity-1: {file: ./farm/identity-1}
+  identity-2: {file: ./farm/identity-2}
+  identity-3: {file: ./farm/identity-3}
+
+volumes: {v0: {}, v1: {}, v2: {}, v3: {}}
+networks: {mesh: {driver: bridge}}
