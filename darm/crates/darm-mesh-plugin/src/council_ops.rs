@@ -1,0 +1,91 @@
+//! `darm_council_status` and `darm_council_feedback`.
+
+use crate::SharedNode;
+use darm_core::Hash32;
+use darm_core::time::now_ms;
+use mesh_llm_plugin::{
+    ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+#[derive(Debug, Deserialize, JsonSchema, Default)]
+pub struct CouncilStatusArgs {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CouncilFeedbackArgs {
+    /// Decision id (hex) from the `x-darm-council` response header.
+    pub id: String,
+    /// Whether the answer helped (true) or not (false).
+    pub helped: bool,
+}
+
+const STATUS_DESC: &str = "Council settings, counters and learned member weights";
+const FEEDBACK_DESC: &str =
+    "Report once whether a council answer helped; adjusts member weights and escalation";
+
+pub fn manifest_entries() -> Vec<ManifestEntry> {
+    vec![
+        operation::<CouncilStatusArgs>("darm_council_status", STATUS_DESC).into(),
+        operation::<CouncilFeedbackArgs>("darm_council_feedback", FEEDBACK_DESC).into(),
+    ]
+}
+
+fn status(node: &SharedNode) -> Value {
+    let node = node.lock().expect("darm node lock");
+    let settings = &node.config.council;
+    let members: Vec<Value> = node
+        .council
+        .learned
+        .members()
+        .take(64)
+        .map(|(member, record)| {
+            json!({
+                "member": member,
+                "good": record.good,
+                "bad": record.bad,
+                "weight_milli": record.weight_milli(),
+            })
+        })
+        .collect();
+    json!({
+        "mode": settings.mode,
+        "chamber_size": settings.chamber_size,
+        "max_members": settings.max_members,
+        "max_calls": settings.max_calls,
+        "counters": node.council.counters,
+        "awaiting_outcome": node.council.pending(),
+        "gate_units": node.council.learned.gate.len(),
+        "members": members,
+    })
+}
+
+pub fn register(router: &mut OperationRouter, node: &SharedNode) {
+    let n = Arc::clone(node);
+    router.add_json(
+        json_schema_operation::<CouncilStatusArgs>("darm_council_status", STATUS_DESC),
+        move |_args: CouncilStatusArgs, _context| {
+            let n = Arc::clone(&n);
+            Box::pin(async move { Ok(status(&n)) })
+        },
+    );
+    let n = Arc::clone(node);
+    router.add_json(
+        json_schema_operation::<CouncilFeedbackArgs>("darm_council_feedback", FEEDBACK_DESC),
+        move |args: CouncilFeedbackArgs, _context| {
+            let n = Arc::clone(&n);
+            Box::pin(async move {
+                let id = Hash32::from_hex(&args.id)
+                    .map_err(|_| PluginError::invalid_params("id must be 64 hex characters"))?;
+                let accepted =
+                    n.lock()
+                        .expect("darm node lock")
+                        .council
+                        .report(id, args.helped, now_ms());
+                Ok(json!({"accepted": accepted}))
+            })
+        },
+    );
+}

@@ -1,0 +1,22 @@
+//! `darm-council`: many small models deciding together, and larger ones only
+//! when needed.
+//!
+//! - [`roster`]: ranks the models on offer and forms a hierarchy that fits
+//!   how many there are: solo, one chamber, nested chambers, and an upper
+//!   council of higher-ranked members.
+//! - [`deliberation`]: the protocol, after llm-council's three stages
+//!   (propose, anonymized peer ranking, synthesis), applied level by level.
+//! - [`ballot`]: the review prompt and a strict ballot parser.
+//! - [`ternary`]: a layer of ternary-weight units that learns when to
+//!   escalate and which members to seat.
+//! - [`learning`]: what persists between turns, and how outcomes correct it.
+//!
+//! Sans-IO: the library never calls a model or touches a socket, file, clock
+//! or random source. It emits [`deliberation::Call`]s and is fed replies.
+#![forbid(unsafe_code)]
+
+pub mod ballot;
+pub mod deliberation;
+pub mod learning;
+pub mod roster;
+pub mod ternary;

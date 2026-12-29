@@ -125,6 +125,7 @@ pub fn manifest_entries() -> Vec<ManifestEntry> {
     .chain(crate::audit_ops::manifest_entries())
     .chain(crate::governance_ops::manifest_entries())
     .chain(crate::agent_card_ops::manifest_entries())
+    .chain(crate::council_ops::manifest_entries())
     .collect()
 }
 
@@ -310,6 +311,7 @@ pub fn router(node: SharedNode) -> OperationRouter {
     crate::audit_ops::register(&mut router, &node);
     crate::governance_ops::register(&mut router, &node);
     crate::agent_card_ops::register(&mut router, &node);
+    crate::council_ops::register(&mut router, &node);
     router
 }
 

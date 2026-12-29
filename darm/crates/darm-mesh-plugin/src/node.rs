@@ -4,6 +4,7 @@
 
 use crate::compute::ComputeState;
 use crate::config::{DarmConfig, SessionMode};
+use crate::council_state::CouncilState;
 use crate::sessions::Sessions;
 use crate::wire::{MAX_BLOCKS_PER_SYNC, MAX_MEMORIES_PER_PUSH, Outbound, Wire};
 use darm_core::ledger::{
@@ -110,6 +111,7 @@ pub struct DarmNode {
     /// started.
     round_timer: Option<((u64, u32, Step), u64)>,
     pub compute: ComputeState,
+    pub council: CouncilState,
     pub sessions: Sessions,
     registration_submitted: bool,
     pq_bind_submitted: bool,
@@ -140,6 +142,7 @@ impl DarmNode {
         let votes = VoteLog::new(dir.join(format!("votes-{}.jsonl", chain_short)));
         let mut node = Self::assemble(config, identity, ledger, memory, now_ms)?;
         node.persisted_height = node.ledger.height();
+        node.council = CouncilState::open(&dir.join("council.json"))?;
         node.block_log = Some(log);
         node.vote_log = Some(votes);
         node.start_consensus()?;
@@ -207,6 +210,7 @@ impl DarmNode {
             vote_log: None,
             round_timer: None,
             compute,
+            council: CouncilState::default(),
             sessions,
             registration_submitted: false,
             pq_bind_submitted: false,

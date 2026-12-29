@@ -43,6 +43,7 @@ fn options_are_parsed_and_stripped() {
             namespace: "team".into(),
             top_k: 2,
             tier: None,
+            council: None,
         }
     );
     assert!(

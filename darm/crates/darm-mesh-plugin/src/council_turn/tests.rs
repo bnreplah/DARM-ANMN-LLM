@@ -1,0 +1,172 @@
+//! Whole `darm` turns with a council, driven by a fake host.
+
+use super::*;
+use crate::chat::handle_with;
+use crate::config::DarmConfig;
+use darm_core::NodeIdentity;
+use mesh_llm_plugin::VirtualModelInvocation;
+use std::sync::Mutex as StdMutex;
+
+fn shared(mode: CouncilMode) -> SharedNode {
+    let mut config = DarmConfig::default();
+    config.council.mode = mode;
+    config.council.audit_milli = 0;
+    let identity = NodeIdentity::from_secret_bytes(&[5; 32]);
+    Arc::new(Mutex::new(
+        DarmNode::ephemeral(config, identity, now_ms()).unwrap(),
+    ))
+}
+
+fn candidates(models: &[&str]) -> Vec<VirtualModelCandidate> {
+    models
+        .iter()
+        .map(|m| serde_json::from_value(json!({"model_id": m})).unwrap())
+        .collect()
+}
+
+fn completion(text: &str) -> HostInferenceResponse {
+    HostInferenceResponse {
+        status_code: 200,
+        body: json!({
+            "choices": [{"message": {"role": "assistant", "content": text}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }),
+        served_by: None,
+    }
+}
+
+/// Answers by model; reviews by putting the answer mentioning 9443 first.
+fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
+    let last = request.request["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or_default();
+    if last.contains("FINAL RANKING") {
+        let mut labels: Vec<(bool, char)> = last
+            .split("Response ")
+            .skip(1)
+            .filter_map(|part| {
+                let (label, body) = part.split_once(">>>")?;
+                let body = body.split("<<<").next()?;
+                Some((!body.contains("9443"), label.chars().next()?))
+            })
+            .collect();
+        labels.sort_unstable();
+        let lines: Vec<String> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, (_, l))| format!("{}. Response {l}", i + 1))
+            .collect();
+        return completion(&format!("FINAL RANKING:\n{}", lines.join("\n")));
+    }
+    if request.model_id == "bitnet-b" {
+        completion("The staging gateway listens on 9443.")
+    } else {
+        completion("I believe it is port 80.")
+    }
+}
+
+type Log = Arc<StdMutex<Vec<String>>>;
+
+async fn turn(node: &SharedNode, request: Value, models: &[&str]) -> (VirtualModelResponse, Log) {
+    let log: Log = Arc::default();
+    let seen = Arc::clone(&log);
+    let invocation = VirtualModelInvocation {
+        request,
+        candidates: candidates(models),
+        response_adapter: String::new(),
+    };
+    let (response, _) = handle_with(invocation, Arc::clone(node), None, move |attempt| {
+        seen.lock().unwrap().push(attempt.model_id.clone());
+        let reply = host(&attempt);
+        async move { Ok(reply) }
+    })
+    .await;
+    (response, log)
+}
+
+fn ask_port(council: Option<bool>) -> Value {
+    let mut request =
+        json!({"messages": [{"role": "user", "content": "which port is the staging gateway?"}]});
+    if let Some(council) = council {
+        request["darm"] = json!({"council": council});
+    }
+    request
+}
+
+fn header<'a>(response: &'a VirtualModelResponse, name: &str) -> Option<&'a str> {
+    response
+        .headers
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+const MODELS: [&str; 3] = ["bitnet-a", "bitnet-b", "bitnet-c"];
+
+#[tokio::test]
+async fn an_opted_in_turn_is_decided_by_the_council_and_learns_from_the_follow_up() {
+    let node = shared(CouncilMode::OptIn);
+    let (response, log) = turn(&node, ask_port(Some(true)), &MODELS).await;
+    assert_eq!(response.status_code, 200);
+    let answer = assistant_text(&response.body).unwrap();
+    assert!(answer.contains("9443"), "{answer}");
+    assert_eq!(log.lock().unwrap().len(), 6, "3 proposals, 3 ballots");
+    assert_eq!(response.body["usage"]["total_tokens"], 90);
+    assert_eq!(header(&response, "x-darm-route"), Some("bitnet-b"));
+    let council = header(&response, "x-darm-council").unwrap();
+    assert!(council.contains("calls=6"), "{council}");
+
+    let before = lock(&node).council.learned.record("bitnet-b@");
+    let follow_up = json!({"messages": [
+        {"role": "user", "content": "which port is the staging gateway?"},
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": "that's wrong"},
+    ]});
+    turn(&node, follow_up, &MODELS).await;
+    let after = lock(&node).council.learned.record("bitnet-b@");
+    assert_eq!(after.bad, before.bad + 4);
+}
+
+#[tokio::test]
+async fn the_operator_decides_whether_councils_run() {
+    let off = shared(CouncilMode::Off);
+    let (response, log) = turn(&off, ask_port(Some(true)), &MODELS).await;
+    assert_eq!(response.status_code, 403);
+    assert!(log.lock().unwrap().is_empty());
+
+    let opt_in = shared(CouncilMode::OptIn);
+    let (_, log) = turn(&opt_in, ask_port(None), &MODELS).await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+
+    let always = shared(CouncilMode::Always);
+    let (_, log) = turn(&always, ask_port(Some(false)), &MODELS).await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+    let (_, log) = turn(&always, ask_port(None), &MODELS).await;
+    assert!(log.lock().unwrap().len() > 1);
+}
+
+#[tokio::test]
+async fn one_model_or_a_tool_request_takes_a_single_route() {
+    let node = shared(CouncilMode::Always);
+    let (response, log) = turn(&node, ask_port(None), &["bitnet-a"]).await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert_eq!(header(&response, "x-darm-council"), None);
+
+    let mut with_tools = ask_port(None);
+    with_tools["tools"] = json!([{"type": "function", "function": {"name": "f"}}]);
+    let (_, log) = turn(&node, with_tools, &MODELS).await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn reviewers_see_system_and_recent_turns_only_within_bounds() {
+    let mut messages = vec![json!({"role": "system", "content": "be brief"})];
+    for i in 0..20 {
+        messages.push(json!({"role": "user", "content": format!("turn {i} {}", "x".repeat(900))}));
+    }
+    let text = question_text(&json!({"messages": messages}));
+    assert!(text.chars().count() <= MAX_QUESTION_CHARS);
+    assert!(text.contains("turn 19") && !text.contains("turn 3 "));
+}
