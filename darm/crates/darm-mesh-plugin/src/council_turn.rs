@@ -30,6 +30,8 @@ type SharedNode = Arc<Mutex<DarmNode>>;
 
 /// Time for the whole deliberation.
 const COUNCIL_BUDGET: Duration = Duration::from_secs(120);
+/// Time for the router's shortcut before it hands over to the council.
+pub(crate) const SHORTCUT_BUDGET: Duration = Duration::from_secs(40);
 /// Calls in flight at once.
 const CONCURRENCY: usize = 4;
 /// Below this a call is not worth splitting the remaining time for.
@@ -102,7 +104,7 @@ pub(crate) fn seats(
 }
 
 /// System messages and the last few turns, bounded, newest kept.
-fn question_text(request: &Value) -> String {
+pub(crate) fn question_text(request: &Value) -> String {
     let Some(messages) = request.get("messages").and_then(Value::as_array) else {
         return String::new();
     };
@@ -184,7 +186,7 @@ where
 }
 
 /// Run one batch of calls, laying pheromone for each.
-async fn ask_all<F, Fut>(
+pub(crate) async fn ask_all<F, Fut>(
     request: &Value,
     calls: &[Call],
     node: &SharedNode,
@@ -230,7 +232,7 @@ where
 }
 
 /// Token counts across every call, so the caller sees the real cost.
-fn total_usage(responses: &[Option<HostInferenceResponse>]) -> Option<Value> {
+pub(crate) fn total_usage(responses: &[Option<HostInferenceResponse>]) -> Option<Value> {
     let sum = |key: &str| -> u64 {
         responses
             .iter()
@@ -246,6 +248,14 @@ fn total_usage(responses: &[Option<HostInferenceResponse>]) -> Option<Value> {
             "total_tokens": prompt.saturating_add(completion),
         })
     })
+}
+
+/// A decision clear enough to be worth remembering.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Settled {
+    pub calls: usize,
+    pub levels: usize,
+    pub escalated: bool,
 }
 
 pub(crate) struct Turn<'a> {
@@ -327,11 +337,21 @@ fn finish(
     node.council
         .await_outcome(id, turn.topic, verdict.trace, now_ms());
     node.council.save();
+    // Agreement with a quorum, or an answer written by a higher-ranked chair.
+    let clear = synthesized || verdict.share_milli >= node.config.council.consensus_milli;
+    let settled = clear.then_some(Settled {
+        calls: verdict.calls,
+        levels: verdict.levels,
+        escalated: verdict.escalated,
+    });
     Some(Routed {
         route,
         response,
         ok: true,
         council: Some(header),
+        router: None,
+        replayed: false,
+        settled,
     })
 }
 
@@ -341,6 +361,7 @@ pub(crate) fn follow_up(node: &SharedNode, namespace: &str, previous_answer: &st
     if node.auto_outcome_enabled() {
         let id = decision_id(namespace, previous_answer);
         node.council.follow_up(id, next, now_ms());
+        node.router.follow_up(id, next, now_ms());
     }
 }
 

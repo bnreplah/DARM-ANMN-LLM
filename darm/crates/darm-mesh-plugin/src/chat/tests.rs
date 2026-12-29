@@ -38,6 +38,7 @@ fn options_are_parsed_and_stripped() {
     assert_eq!(
         options,
         TurnOptions {
+            router: true,
             recall: true,
             remember: false,
             namespace: "team".into(),

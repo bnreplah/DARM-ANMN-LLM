@@ -199,3 +199,104 @@ fn every_council_call_has_a_token_limit() {
     );
     assert_eq!(body(&open_ended, &review)["max_tokens"], 36);
 }
+
+fn routed_node() -> SharedNode {
+    let node = shared(CouncilMode::Always);
+    {
+        let mut node = node.lock().unwrap();
+        node.config.council.router = true;
+        node.config.council.fabric = darm_council::children::Manifest::parse(
+            br#"{"version":1,"placements":[{"model":"judge","rank":"consolidator"}]}"#,
+        )
+        .unwrap();
+    }
+    node
+}
+
+/// A tiny model answers; the judge says `verdict` when asked to check.
+async fn routed(
+    node: &SharedNode,
+    verdict: &'static str,
+    namespace: &str,
+) -> (VirtualModelResponse, Vec<String>) {
+    let log: Log = Arc::default();
+    let seen = Arc::clone(&log);
+    let invocation = VirtualModelInvocation {
+        request: json!({
+            "messages": [{"role": "user", "content": "which port is the gateway on?"}],
+            "darm": {"namespace": namespace, "recall": false},
+        }),
+        candidates: candidates(&["bitnet-a", "bitnet-b", "judge"]),
+        response_adapter: String::new(),
+    };
+    let (response, _) = handle_with(invocation, Arc::clone(node), None, move |attempt| {
+        let last = attempt.request["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or_default();
+        let checking = last.contains("YES or NO");
+        let kind = if checking { "check" } else { "ask" };
+        seen.lock()
+            .unwrap()
+            .push(format!("{kind} {}", attempt.model_id));
+        let reply = if checking {
+            completion(verdict)
+        } else {
+            host(&attempt)
+        };
+        async move { Ok(reply) }
+    })
+    .await;
+    let calls = log.lock().unwrap().clone();
+    (response, calls)
+}
+
+#[tokio::test]
+async fn a_checked_answer_is_recognized_and_only_revalidated() {
+    let node = routed_node();
+    let (first, calls) = routed(&node, "YES", "team").await;
+    assert!(
+        header(&first, "x-darm-router")
+            .unwrap()
+            .starts_with("path=solo;")
+    );
+    assert_eq!(calls.len(), 2, "one answer, one check: {calls:?}");
+
+    let (again, calls) = routed(&node, "YES", "team").await;
+    assert!(
+        header(&again, "x-darm-router")
+            .unwrap()
+            .starts_with("path=recall;")
+    );
+    assert_eq!(calls, ["check judge"]);
+    assert_eq!(
+        again.body["choices"][0]["message"]["content"],
+        first.body["choices"][0]["message"]["content"]
+    );
+
+    let (other, calls) = routed(&node, "YES", "elsewhere").await;
+    assert!(
+        header(&other, "x-darm-router")
+            .unwrap()
+            .starts_with("path=solo;")
+    );
+    assert_eq!(calls.len(), 2, "namespaces do not share answers");
+}
+
+#[tokio::test]
+async fn a_refused_check_goes_to_the_council() {
+    let node = routed_node();
+    let (_, calls) = routed(&node, "YES", "team").await;
+    assert_eq!(calls.len(), 2);
+    let (refused, calls) = routed(&node, "NO", "team").await;
+    assert!(
+        header(&refused, "x-darm-router")
+            .unwrap()
+            .starts_with("path=council;")
+    );
+    assert_eq!(calls[0], "check judge");
+    assert!(calls.len() > 3, "then the full council: {calls:?}");
+    let status = node.lock().unwrap().router.counters;
+    assert_eq!((status.recalled, status.refused), (0, 1));
+}

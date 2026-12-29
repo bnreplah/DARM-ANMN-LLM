@@ -37,7 +37,13 @@ pub struct CouncilSettings {
     /// The children's OpenAI base URL on this machine
     /// (`DARM_COUNCIL_CHILDREN_URL`); `None` without children.
     pub children_url: Option<String>,
+    /// Put the decision router in front of the council (`DARM_ROUTER=on`).
+    pub router: bool,
+    /// How long a stored decision is recognized (`DARM_ROUTER_TTL_HOURS`).
+    pub router_ttl_ms: u64,
 }
+
+const HOUR_MS: u64 = 60 * 60 * 1_000;
 
 impl Default for CouncilSettings {
     fn default() -> Self {
@@ -53,6 +59,8 @@ impl Default for CouncilSettings {
             reflex_patterns: vec!["bitnet".into(), "1.58".into()],
             fabric: Manifest::default(),
             children_url: None,
+            router: false,
+            router_ttl_ms: 168 * HOUR_MS,
         }
     }
 }
@@ -140,7 +148,16 @@ impl CouncilSettings {
             let n = number(get, key, default as usize, low..=1_000)?;
             Ok(u32::try_from(n).unwrap_or(default))
         };
+        let router = match get("DARM_ROUTER").map(|v| v.trim().to_ascii_lowercase()) {
+            None => false,
+            Some(v) if v == "off" => false,
+            Some(v) if v == "on" => true,
+            Some(_) => return Err(DarmError::Rejected("DARM_ROUTER must be off|on".into())),
+        };
+        let ttl_hours = number(get, "DARM_ROUTER_TTL_HOURS", 168, 1..=720)?;
         Ok(Self {
+            router,
+            router_ttl_ms: ttl_hours as u64 * HOUR_MS,
             mode,
             chamber_size: number(get, "DARM_COUNCIL_CHAMBER_SIZE", d.chamber_size, 3..=5)?,
             max_members: number(get, "DARM_COUNCIL_MAX_MEMBERS", d.max_members, 2..=15)?,
@@ -186,6 +203,9 @@ mod tests {
         );
         assert_eq!(set("DARM_COUNCIL_MAX_CALLS", "9999").unwrap().max_calls, 48);
         assert!(set("DARM_COUNCIL", "yes please").is_err());
+        assert!(!none.router, "the router is off unless asked for");
+        assert!(set("DARM_ROUTER", "on").unwrap().router);
+        assert!(set("DARM_ROUTER", "maybe").is_err());
         assert!(set("DARM_COUNCIL_AUDIT_MILLI", "-1").is_err());
     }
 

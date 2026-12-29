@@ -85,6 +85,54 @@ synthesis), applied level by level, with these changes:
 Three reflex models that agree cost 6 calls; the worst case is bounded by
 `DARM_COUNCIL_MAX_CALLS` (24).
 
+## The decision router
+
+With `DARM_ROUTER=on`, a turn that would convene a council first asks whether
+it needs one:
+
+```text
+seen before? ── yes ── verifiers check the stored answer ── pass ── reuse it
+     │                                  └────────────────── fail ─┐
+     no ── judged simple? ── yes ── one member answers, verifiers check ── pass ── done
+                   │                              └─────────────── fail ─┤
+                   no ───────────────────────────────────────────────── council
+```
+
+- **Recognized** means the hash of the namespace and the whole request matches
+  a stored decision. Only an exact repeat counts, so an answer never crosses
+  conversations or namespaces. Entries expire (`DARM_ROUTER_TTL_HOURS`, 168).
+- **Simple** means one paragraph, at most 400 characters and one question,
+  no code, and the gate has not learned to doubt this kind of question.
+- **Verifiers** are up to three members ranked above reflex, never the
+  answer's author. A majority must reply exactly `YES`. Without a qualified
+  verifier there is no shortcut.
+- **Memory** is `decisions.jsonl` in the data directory: a hash-chained log
+  (`darm_cortex::SegmentChain`) in which each decision records its path, author,
+  verifiers and the entry it replaces. Only checked answers and clear council
+  decisions are stored. It is owner-only, never gossiped, and an edited file
+  stops startup.
+- **Correction**: a failed check, a rejecting follow-up message or
+  `darm_council_feedback` with `helped: false` forgets the answer.
+
+Responses carry `x-darm-router`: `path=recall|solo;verified=true;calls=…`, or
+`path=council;settled=…;calls=…`, where `calls` counts what the router spent
+beyond the council's own and `settled` says the council reached a clear
+decision.
+`{"darm": {"router": false}}` asks for a fresh council. Turns that expand
+`darm.ctx` references are never stored.
+
+**A verifier is only as good as its model.** Asked YES or NO about five right
+and five wrong answers, BitNet b1.58-2B accepted all ten, Qwen2.5-0.5B
+accepted 9 (4 of the wrong ones) and SmolLM2-360M accepted 3. Put a capable
+model in the middle or upper tier, and leave the router off otherwise. An
+answer written by the only qualified model cannot be checked by another, so it
+is never reused.
+
+In a live run with those three models (Qwen2.5-0.5B as the only verifier),
+`17 + 25` was answered alone and checked in 4 seconds, then recognized and
+revalidated in 1 second. A question whose stored answer Qwen had written went
+back to the council. This shows the paths work, not that the checks are sound.
+
 ## The new layer: a ternary gate
 
 `darm_council::ternary` is a single linear layer with weights in {-1, 0, +1},
@@ -128,6 +176,8 @@ votes.
 | `DARM_COUNCIL_CONSENSUS_MILLI` | 750 | share of ballot points that counts as agreement |
 | `DARM_COUNCIL_CHILDREN` | unset | fabric manifest (`children.json`): child models, placements, and defaults for the settings above, which the variables override |
 | `DARM_COUNCIL_CHILDREN_URL` | `http://127.0.0.1:8791/v1` | where the children are served; loopback only |
+| `DARM_ROUTER` | `off` | `on` puts the decision router in front of the council |
+| `DARM_ROUTER_TTL_HOURS` | 168 | how long a decision is recognized, 1-720 |
 | `DARM_COUNCIL_REFLEX` | `bitnet,1.58` | model-id patterns for the reflex rank |
 
 Responses carry `x-darm-council: id=…;levels=…;calls=…;escalated=…`, `usage`

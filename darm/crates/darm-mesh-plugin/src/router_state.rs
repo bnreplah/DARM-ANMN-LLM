@@ -1,0 +1,321 @@
+//! The router's memory: decisions keyed by the hash of the query, kept in a
+//! hash-chained log.
+//!
+//! Each entry records how an answer was reached and points to the entry it
+//! supersedes, so the decisions behind a query can be followed back. The
+//! chain detects damage, reordering and edits; it cannot stop someone who can
+//! rewrite the whole file, who could equally replace the node's keys. The
+//! file is local, owner-readable only and never gossiped: a peer cannot plant
+//! an answer.
+
+use crate::auto_outcome::rejects;
+use crate::council_state::{decision_id, write_private};
+use darm_core::{DarmError, Hash32, Result};
+use darm_cortex::chain::{ChainLink, SegmentChain};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// Queries remembered at once; the oldest is forgotten first.
+const MAX_LIVE: usize = 1_024;
+/// Log lines before superseded entries are dropped.
+const MAX_LINES: usize = 4_096;
+const MAX_ANSWER_BYTES: usize = 32 * 1024;
+const MAX_QUESTION_CHARS: usize = 2_000;
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    Solo,
+    Council,
+    Recall,
+}
+
+/// How one answer was reached.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Decision {
+    pub namespace: String,
+    pub question: String,
+    pub answer: String,
+    /// `model@node` of the member that wrote the answer.
+    pub author: String,
+    pub path: Via,
+    /// Members that checked a solo or recalled answer.
+    pub verified_by: Vec<String>,
+    pub calls: usize,
+    pub levels: usize,
+    pub escalated: bool,
+    /// Hex digest of the entry this one supersedes.
+    pub parent: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Entry {
+    Decided { key: Hash32, decision: Decision },
+    Revoked { key: Hash32 },
+}
+
+impl Entry {
+    fn key(&self) -> Hash32 {
+        match self {
+            Self::Decided { key, .. } | Self::Revoked { key } => *key,
+        }
+    }
+}
+
+/// One log line. The entry is kept as text so the chain covers exact bytes.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    link: ChainLink,
+    entry: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct RouterCounters {
+    pub recalled: u64,
+    pub solo: u64,
+    pub council: u64,
+    /// Stored or solo answers the verifiers turned down.
+    pub refused: u64,
+}
+
+struct Live {
+    decision: Decision,
+    digest: Hash32,
+}
+
+#[derive(Default)]
+pub struct RouterState {
+    live: HashMap<Hash32, Live>,
+    chain: SegmentChain,
+    last_ms: u64,
+    lines: usize,
+    path: Option<PathBuf>,
+    pub counters: RouterCounters,
+}
+
+/// Hash of everything that determines the answer: the namespace and the
+/// whole request, with object keys in a fixed order. Only an exact repeat is
+/// recognized, so an answer never crosses conversations or namespaces.
+pub fn query_key(namespace: &str, request: &serde_json::Value) -> Hash32 {
+    fn write(value: &serde_json::Value, out: &mut Vec<u8>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push(b'{');
+                for key in keys {
+                    out.extend(serde_json::Value::from(key.as_str()).to_string().bytes());
+                    out.push(b':');
+                    write(&map[key], out);
+                    out.push(b',');
+                }
+                out.push(b'}');
+            }
+            serde_json::Value::Array(items) => {
+                out.push(b'[');
+                for item in items {
+                    write(item, out);
+                    out.push(b',');
+                }
+                out.push(b']');
+            }
+            scalar => out.extend(scalar.to_string().bytes()),
+        }
+    }
+    let mut bytes = namespace.as_bytes().to_vec();
+    bytes.push(0);
+    write(request, &mut bytes);
+    Hash32::digest("router-query", &bytes)
+}
+
+fn damaged() -> DarmError {
+    DarmError::Rejected("router decision log is damaged".into())
+}
+
+impl RouterState {
+    /// Load the log at `path`; a missing file is an empty memory. A last line
+    /// cut short by a crash is dropped; any other damage stops startup.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut state = Self {
+            path: Some(path.to_path_buf()),
+            ..Self::default()
+        };
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(state),
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(damaged());
+        }
+        let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let mut links = Vec::new();
+        for line in bytes[..complete].split(|b| *b == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            let line: Line = serde_json::from_slice(line).map_err(|_| damaged())?;
+            let digest = Hash32::digest("router-entry", line.entry.as_bytes());
+            let entry: Entry = serde_json::from_str(&line.entry).map_err(|_| damaged())?;
+            if line.link.blob != digest || line.link.segment != entry.key() {
+                return Err(damaged());
+            }
+            state.last_ms = line.link.at_ms;
+            links.push(line.link);
+            state.apply(entry, digest);
+        }
+        state.lines = links.len();
+        state.chain = SegmentChain::from_links(&links).map_err(|_| damaged())?;
+        if complete < bytes.len() {
+            state.compact()?;
+        }
+        Ok(state)
+    }
+
+    fn apply(&mut self, entry: Entry, digest: Hash32) {
+        match entry {
+            Entry::Decided { key, decision } => {
+                self.live.insert(key, Live { decision, digest });
+                if self.live.len() > MAX_LIVE {
+                    let oldest = self
+                        .live
+                        .iter()
+                        .min_by_key(|(k, l)| (l.decision.at_ms, **k))
+                        .map(|(k, _)| *k);
+                    oldest.map(|k| self.live.remove(&k));
+                }
+            }
+            Entry::Revoked { key } => {
+                self.live.remove(&key);
+            }
+        }
+    }
+
+    fn link(&mut self, entry: &Entry, at_ms: u64) -> Result<(String, Hash32)> {
+        let text = serde_json::to_string(entry)
+            .map_err(|e| DarmError::malformed("router entry", e.to_string()))?;
+        let digest = Hash32::digest("router-entry", text.as_bytes());
+        self.last_ms = self.last_ms.max(at_ms);
+        let link = self
+            .chain
+            .append(entry.key(), digest, self.last_ms)
+            .map_err(|_| damaged())?;
+        let mut line = serde_json::to_string(&Line { link, entry: text })
+            .map_err(|e| DarmError::malformed("router line", e.to_string()))?;
+        line.push('\n');
+        self.lines += 1;
+        Ok((line, digest))
+    }
+
+    /// Rewrite the log with live entries only, as a fresh chain.
+    fn compact(&mut self) -> Result<()> {
+        let mut live: Vec<(Hash32, Decision)> = self
+            .live
+            .iter()
+            .map(|(k, l)| (*k, l.decision.clone()))
+            .collect();
+        live.sort_by_key(|(k, d)| (d.at_ms, *k));
+        self.chain = SegmentChain::default();
+        self.last_ms = 0;
+        self.lines = 0;
+        let mut log = String::new();
+        for (key, decision) in live {
+            let at_ms = decision.at_ms;
+            let entry = Entry::Decided { key, decision };
+            let (line, digest) = self.link(&entry, at_ms)?;
+            log.push_str(&line);
+            self.apply(entry, digest);
+        }
+        if let Some(path) = &self.path {
+            write_private(path, log.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Best effort: a failed write loses memory, never a turn.
+    fn append(&mut self, entry: Entry, at_ms: u64) {
+        let written = self.link(&entry, at_ms).and_then(|(line, digest)| {
+            self.apply(entry, digest);
+            if self.lines > MAX_LINES {
+                return self.compact();
+            }
+            let Some(path) = &self.path else {
+                return Ok(());
+            };
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)?.write_all(line.as_bytes())?;
+            Ok(())
+        });
+        if let Err(error) = written {
+            tracing::warn!(%error, "darm router could not save a decision");
+        }
+    }
+
+    pub fn lookup(&self, key: &Hash32, ttl_ms: u64, now_ms: u64) -> Option<&Decision> {
+        self.live
+            .get(key)
+            .map(|l| &l.decision)
+            .filter(|d| now_ms.saturating_sub(d.at_ms) <= ttl_ms)
+    }
+
+    /// Remember a checked decision, linked to the one it replaces.
+    pub fn record(&mut self, key: Hash32, mut decision: Decision) {
+        if decision.answer.len() > MAX_ANSWER_BYTES {
+            return;
+        }
+        decision.question = decision.question.chars().take(MAX_QUESTION_CHARS).collect();
+        decision.parent = self.live.get(&key).map(|l| l.digest.to_hex());
+        let at_ms = decision.at_ms;
+        self.append(Entry::Decided { key, decision }, at_ms);
+    }
+
+    pub fn revoke(&mut self, key: Hash32, now_ms: u64) {
+        if self.live.contains_key(&key) {
+            self.append(Entry::Revoked { key }, now_ms);
+        }
+    }
+
+    fn matching(&self, id: Hash32) -> Vec<(Hash32, String)> {
+        self.live
+            .iter()
+            .filter(|(_, l)| decision_id(&l.decision.namespace, &l.decision.answer) == id)
+            .map(|(k, l)| (*k, l.decision.question.clone()))
+            .collect()
+    }
+
+    /// Forget the answer a caller reported as unhelpful (by decision id).
+    pub fn disown(&mut self, id: Hash32, now_ms: u64) {
+        for (key, _) in self.matching(id) {
+            self.revoke(key, now_ms);
+        }
+    }
+
+    /// Forget an answer the user's next message rejects.
+    pub fn follow_up(&mut self, id: Hash32, next: &str, now_ms: u64) {
+        for (key, question) in self.matching(id) {
+            if rejects(&question, next) {
+                self.revoke(key, now_ms);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.live.len()
+    }
+}
+
+#[cfg(test)]
+mod tests;

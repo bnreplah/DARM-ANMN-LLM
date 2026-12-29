@@ -60,6 +60,11 @@ fn status(node: &SharedNode) -> Value {
         "gate_units": node.council.learned.gate.len(),
         "members": members,
         "fabric": settings.fabric,
+        "router": {
+            "enabled": settings.router,
+            "remembered": node.router.len(),
+            "counters": node.router.counters,
+        },
     })
 }
 
@@ -80,11 +85,11 @@ pub fn register(router: &mut OperationRouter, node: &SharedNode) {
             Box::pin(async move {
                 let id = Hash32::from_hex(&args.id)
                     .map_err(|_| PluginError::invalid_params("id must be 64 hex characters"))?;
-                let accepted =
-                    n.lock()
-                        .expect("darm node lock")
-                        .council
-                        .report(id, args.helped, now_ms());
+                let mut node = n.lock().expect("darm node lock");
+                if !args.helped {
+                    node.router.disown(id, now_ms());
+                }
+                let accepted = node.council.report(id, args.helped, now_ms());
                 Ok(json!({"accepted": accepted}))
             })
         },

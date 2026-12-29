@@ -20,6 +20,8 @@
 use crate::council_turn;
 use crate::ctx_runtime::{SharedCtx, lock_ctx};
 use crate::node::DarmNode;
+use crate::router_state::query_key;
+use crate::router_turn;
 use crate::wire::Outbound;
 use darm_core::time::now_ms;
 use darm_memory::render_context;
@@ -77,6 +79,8 @@ pub struct TurnOptions {
     pub tier: Option<Tier>,
     /// Ask for (or refuse) a council; `None` leaves it to the operator.
     pub council: Option<bool>,
+    /// `false` asks the decision router for a fresh council.
+    pub router: bool,
 }
 
 /// Remove and parse the `darm` request extension.
@@ -129,6 +133,7 @@ pub fn take_options(
     };
     Ok(TurnOptions {
         council,
+        router: get_bool("router", true)?,
         recall: get_bool("recall", true)?,
         remember: get_bool("remember", remember_default)?,
         namespace,
@@ -276,6 +281,12 @@ pub(crate) struct Routed {
     pub(crate) ok: bool,
     /// `x-darm-council` header value when a council produced the answer.
     pub(crate) council: Option<String>,
+    /// `x-darm-router` header value when the decision router chose the path.
+    pub(crate) router: Option<String>,
+    /// A stored answer, already remembered when it was first given.
+    pub(crate) replayed: bool,
+    /// Set by a council that reached a clear decision.
+    pub(crate) settled: Option<council_turn::Settled>,
 }
 
 /// Validate the request and strip the `darm` and `stream` fields.
@@ -414,6 +425,9 @@ where
             response,
             ok,
             council: None,
+            router: None,
+            replayed: false,
+            settled: None,
         });
     }
     Err(last_failure)
@@ -432,6 +446,9 @@ fn learn(
         response,
         ok,
         council,
+        router,
+        replayed,
+        settled: _,
     } = routed;
     let mut node = lock(node);
     let mut headers = vec![
@@ -441,6 +458,9 @@ fn learn(
     ];
     if let Some(council) = council {
         headers.push(("x-darm-council".into(), council));
+    }
+    if let Some(router) = router {
+        headers.push(("x-darm-router".into(), router));
     }
     if let Some(served_by) = &response.served_by {
         headers.push(("x-mesh-served-by".into(), served_by.clone()));
@@ -452,6 +472,7 @@ fn learn(
     }
     if ok
         && options.remember
+        && !replayed
         && let (Some(user), Some(answer)) = (query, assistant_text(&response.body))
     {
         match node.remember_exchange(user, &answer, &route.model, &options.namespace, now_ms()) {
@@ -719,6 +740,11 @@ where
             Err(response) => return (response, Vec::new()),
         }
     }
+    // Hashed before recalled memories are added, which differ turn to turn.
+    // Requests with expanded context are never stored or replayed.
+    let routable =
+        prepared.options.router && ctx_header.is_none() && lock(&node).config.council.router;
+    let key = routable.then(|| query_key(&prepared.options.namespace, &invocation.request));
     let recalled = recall_into(&mut invocation.request, query.as_deref(), &node, &prepared);
     let candidates = eligible(&invocation.request, candidates, prepared.options.tier);
     if candidates.is_empty() {
@@ -746,7 +772,10 @@ where
             topic: query.as_deref().unwrap_or_default(),
             namespace: &prepared.options.namespace,
         };
-        deliberated = council_turn::run(turn, plan, &node, &mut infer).await;
+        deliberated = match key {
+            Some(key) => router_turn::run(turn, key, plan, &node, &mut infer).await,
+            None => council_turn::run(turn, plan, &node, &mut infer).await,
+        };
     }
     // A council that produced nothing falls back to a single route.
     let routed = match deliberated {
