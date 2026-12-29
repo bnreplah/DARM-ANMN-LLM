@@ -1,6 +1,7 @@
 //! Who sits on the council, and in what shape.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Rank by capability. A higher tier reviews what a lower one decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +42,8 @@ pub struct Member {
     pub rank: Rank,
     /// Preference within a rank (reputation and gate score); higher first.
     pub standing: i64,
+    /// Nesting path of a child model; empty for everything else.
+    pub group: Vec<String>,
 }
 
 impl Member {
@@ -100,13 +103,25 @@ fn seat(mut pool: Vec<Member>, limit: usize) -> Vec<Member> {
 
 /// Split into chambers of at least `size`, spreading any remainder, so that
 /// no chamber is too small to vote unless the whole base is.
-fn chambers(members: Vec<Member>, size: usize) -> Vec<Vec<Member>> {
+pub(crate) fn chambers<T>(members: Vec<T>, size: usize) -> Vec<Vec<T>> {
     let count = (members.len() / size).max(1);
-    let mut out = vec![Vec::new(); count];
+    let mut out: Vec<Vec<T>> = (0..count).map(|_| Vec::new()).collect();
     for (i, member) in members.into_iter().enumerate() {
         out[i % count].push(member);
     }
     out
+}
+
+/// One or more chambers per group, so children deliberate among their own.
+fn grouped(base: Vec<Member>, size: usize) -> Vec<Vec<Member>> {
+    let mut groups: BTreeMap<Vec<String>, Vec<Member>> = BTreeMap::new();
+    for member in base {
+        groups.entry(member.group.clone()).or_default().push(member);
+    }
+    groups
+        .into_values()
+        .flat_map(|members| chambers(members, size))
+        .collect()
 }
 
 /// Shape a council from what is available. `None` when fewer than two models
@@ -115,7 +130,7 @@ fn chambers(members: Vec<Member>, size: usize) -> Vec<Vec<Member>> {
 /// Where ranks differ, the lowest-ranked members form the base and the
 /// highest rank present is held back as the upper council, so large models
 /// are only spent when the base cannot settle a question. A rank in between
-/// joins the base.
+/// joins the base. Base members that carry a group path sit with their group.
 pub fn form(members: &[Member], shape: Shape) -> Option<Plan> {
     if members.len() < 2 {
         return None;
@@ -132,7 +147,7 @@ pub fn form(members: &[Member], shape: Shape) -> Option<Plan> {
     let base = seat(base, limit);
     let upper = seat(upper, chamber_size);
     Some(Plan {
-        chambers: chambers(base, chamber_size),
+        chambers: grouped(base, chamber_size),
         upper,
         chamber_size,
     })

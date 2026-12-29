@@ -170,3 +170,32 @@ fn reviewers_see_system_and_recent_turns_only_within_bounds() {
     assert!(text.chars().count() <= MAX_QUESTION_CHARS);
     assert!(text.contains("turn 19") && !text.contains("turn 3 "));
 }
+
+#[test]
+fn a_member_that_hangs_leaves_time_for_the_vote() {
+    let secs = Duration::from_secs;
+    assert_eq!(call_time(secs(120)), secs(60));
+    assert_eq!(call_time(secs(6)), secs(5));
+    assert_eq!(call_time(secs(2)), secs(2));
+}
+
+#[test]
+fn every_council_call_has_a_token_limit() {
+    let open_ended = json!({"messages": []});
+    let limited = json!({"messages": [], "max_completion_tokens": 7});
+    let review = Prompt::Review {
+        system: String::new(),
+        user: String::new(),
+        max_tokens: 36,
+    };
+    assert_eq!(
+        body(&open_ended, &Prompt::Original)["max_tokens"],
+        MAX_ANSWER_TOKENS
+    );
+    assert!(
+        body(&limited, &Prompt::Original)
+            .get("max_tokens")
+            .is_none()
+    );
+    assert_eq!(body(&open_ended, &review)["max_tokens"], 36);
+}

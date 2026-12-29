@@ -1,0 +1,24 @@
+[package]
+name = "darm-child"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Convert models and nest them inside the darm model as council children, served from one loopback endpoint"
+repository = "https://github.com/bnreplah/DARM-ANMN-LLM"
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8"
+clap = { workspace = true, features = ["env"] }
+darm-council = { path = "../darm-council", version = "0.1.0" }
+getrandom = "0.3"
+hex = "0.4"
+reqwest = { version = "0.13", features = ["json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

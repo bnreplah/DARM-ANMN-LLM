@@ -2,8 +2,11 @@
 //! costs and sends its prompt to more peers, so the operator turns it on.
 
 use darm_core::{DarmError, Result};
+use darm_council::children::Manifest;
 use darm_council::deliberation::{MAX_CALLS, Params};
 use darm_council::roster::Shape;
+
+const DEFAULT_CHILDREN_URL: &str = "http://127.0.0.1:8791/v1";
 
 /// When a turn may convene a council.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
@@ -29,6 +32,11 @@ pub struct CouncilSettings {
     pub consensus_milli: u32,
     /// Lowercase model-id substrings that mark 1-bit and other reflex models.
     pub reflex_patterns: Vec<String>,
+    /// Nested models and placements (`DARM_COUNCIL_CHILDREN`).
+    pub fabric: Manifest,
+    /// The children's OpenAI base URL on this machine
+    /// (`DARM_COUNCIL_CHILDREN_URL`); `None` without children.
+    pub children_url: Option<String>,
 }
 
 impl Default for CouncilSettings {
@@ -43,6 +51,8 @@ impl Default for CouncilSettings {
             audit_milli: params.audit_milli,
             consensus_milli: params.consensus_milli,
             reflex_patterns: vec!["bitnet".into(), "1.58".into()],
+            fabric: Manifest::default(),
+            children_url: None,
         }
     }
 }
@@ -54,7 +64,7 @@ fn number(
     range: std::ops::RangeInclusive<usize>,
 ) -> Result<usize> {
     let Some(value) = get(key) else {
-        return Ok(default);
+        return Ok(default.clamp(*range.start(), *range.end()));
     };
     value
         .trim()
@@ -63,11 +73,50 @@ fn number(
         .map_err(|_| DarmError::Rejected(format!("{key}: must be a non-negative integer")))
 }
 
+/// A manifest that is named but unreadable or invalid stops startup.
+fn read_manifest(path: &str) -> Result<Manifest> {
+    let reject = |why: String| DarmError::Rejected(format!("DARM_COUNCIL_CHILDREN: {why}"));
+    let bytes = std::fs::read(path).map_err(|e| reject(e.kind().to_string()))?;
+    Manifest::parse(&bytes).map_err(reject)
+}
+
+/// llama-server has no authentication, so children are reached on loopback
+/// only; other devices get to them through the mesh.
+fn children_url(get: &dyn Fn(&str) -> Option<String>, fabric: &Manifest) -> Result<Option<String>> {
+    if fabric.children.is_empty() {
+        return Ok(None);
+    }
+    let url = get("DARM_COUNCIL_CHILDREN_URL").unwrap_or_else(|| DEFAULT_CHILDREN_URL.into());
+    let local = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix("/v1"))
+        .and_then(|authority| authority.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback());
+    if !local {
+        return Err(DarmError::Rejected(
+            "DARM_COUNCIL_CHILDREN_URL must look like http://127.0.0.1:8791/v1".into(),
+        ));
+    }
+    Ok(Some(url))
+}
+
 impl CouncilSettings {
     /// Unparsable values stop startup; out-of-range numbers clamp.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
-        let d = Self::default();
-        let mode = match get("DARM_COUNCIL").map(|v| v.trim().to_ascii_lowercase()) {
+        let mut d = Self::default();
+        let fabric = match get("DARM_COUNCIL_CHILDREN") {
+            Some(path) if !path.trim().is_empty() => read_manifest(path.trim())?,
+            _ => d.fabric,
+        };
+        let start = &fabric.council;
+        let size = |value: Option<u32>, default: usize| value.map_or(default, |v| v as usize);
+        d.chamber_size = size(start.chamber_size, d.chamber_size);
+        d.max_members = size(start.max_members, d.max_members);
+        d.max_calls = size(start.max_calls, d.max_calls);
+        d.audit_milli = start.audit_milli.unwrap_or(d.audit_milli);
+        d.consensus_milli = start.consensus_milli.unwrap_or(d.consensus_milli);
+        let mode = get("DARM_COUNCIL").or_else(|| start.mode.clone());
+        let mode = match mode.map(|v| v.trim().to_ascii_lowercase()) {
             None => d.mode,
             Some(v) if v == "off" => CouncilMode::Off,
             Some(v) if v == "opt-in" => CouncilMode::OptIn,
@@ -99,6 +148,8 @@ impl CouncilSettings {
             audit_milli: milli("DARM_COUNCIL_AUDIT_MILLI", d.audit_milli, 0)?,
             consensus_milli: milli("DARM_COUNCIL_CONSENSUS_MILLI", d.consensus_milli, 501)?,
             reflex_patterns,
+            children_url: children_url(get, &fabric)?,
+            fabric,
         })
     }
 
@@ -136,5 +187,38 @@ mod tests {
         assert_eq!(set("DARM_COUNCIL_MAX_CALLS", "9999").unwrap().max_calls, 48);
         assert!(set("DARM_COUNCIL", "yes please").is_err());
         assert!(set("DARM_COUNCIL_AUDIT_MILLI", "-1").is_err());
+    }
+
+    #[test]
+    fn the_manifest_sets_defaults_that_the_environment_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("children.json");
+        let manifest = format!(
+            r#"{{"version":1,"council":{{"mode":"always","max_calls":9999,"chamber_size":4}},
+                "children":[{{"name":"tiny","rank":"reflex","sha256":"{}"}}]}}"#,
+            "a".repeat(64)
+        );
+        std::fs::write(&path, manifest).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let load = |mode: Option<&str>, url: Option<&str>| {
+            CouncilSettings::from_lookup(&|key| match key {
+                "DARM_COUNCIL_CHILDREN" => Some(path.clone()),
+                "DARM_COUNCIL" => mode.map(str::to_string),
+                "DARM_COUNCIL_CHILDREN_URL" => url.map(str::to_string),
+                _ => None,
+            })
+        };
+        let settings = load(None, None).unwrap();
+        assert_eq!(settings.mode, CouncilMode::Always);
+        assert_eq!((settings.chamber_size, settings.max_calls), (4, MAX_CALLS));
+        assert_eq!(settings.children_url.as_deref(), Some(DEFAULT_CHILDREN_URL));
+        assert_eq!(load(Some("off"), None).unwrap().mode, CouncilMode::Off);
+        for url in [
+            "http://10.0.0.5:8791/v1",
+            "http://127.0.0.1:1@evil.example/v1",
+            "https://127.0.0.1:8791/v1",
+        ] {
+            assert!(load(None, Some(url)).is_err(), "{url}");
+        }
     }
 }

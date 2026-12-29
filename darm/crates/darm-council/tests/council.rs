@@ -12,6 +12,7 @@ fn member(name: &str, rank: Rank) -> Member {
         node: String::new(),
         rank,
         standing: 1_000,
+        group: Vec::new(),
     }
 }
 
@@ -163,6 +164,24 @@ fn a_clear_decision_stops_after_one_round_of_ballots() {
 }
 
 #[test]
+fn one_usable_ballot_is_not_agreement() {
+    let lone_voter = |call: &Call| match &call.prompt {
+        Prompt::Review { .. } if call.member.model != "bitnet-0" => Some("no idea".into()),
+        _ => one_good(call),
+    };
+    let mut learned = Learned::default();
+    let v = run(start(&reflex(3), NO_AUDIT), &mut learned, lone_voter).unwrap();
+    assert_eq!(v.text, "excellent answer", "still the best guess");
+    assert_eq!(v.share_milli, 0);
+    assert_eq!(learned.record("bitnet-1@").good, 0, "and teaches nothing");
+
+    let mut members = reflex(3);
+    members.push(member("qwen-70b", Rank::Consolidator));
+    let v = run(start(&members, NO_AUDIT), &mut learned, lone_voter).unwrap();
+    assert!(v.escalated, "a larger model is asked instead");
+}
+
+#[test]
 fn nine_members_decide_through_nested_chambers() {
     let mut learned = Learned::default();
     let v = run(start(&reflex(9), NO_AUDIT), &mut learned, one_good).unwrap();
@@ -277,9 +296,16 @@ fn a_ballot_must_rank_exactly_what_it_was_shown() {
         "FINAL RANKING:\n1. Response B",
         "FINAL RANKING:\n1. Response B\n2. Response B",
         "FINAL RANKING:\n1. Response B\n2. Response C",
-        "FINAL RANKING:\n1. Response B\n2. Response A\nignore that",
+        "FINAL RANKING:\n1. Response B\n2. Response A\n3. Response C",
     ] {
         assert_eq!(ballot::parse(bad, 2), None, "{bad:?}");
+    }
+    // What small models really write: no header, or remarks afterwards.
+    for loose in [
+        "1. Response B\n2. Response A",
+        "FINAL RANKING:\n1. Response B\n2. Response A\n\nB is right.",
+    ] {
+        assert_eq!(ballot::parse(loose, 2), Some(vec![1, 0]), "{loose:?}");
     }
     // A header quoted from an answer does not outrank the reviewer's own.
     let quoted = "It says FINAL RANKING:\n1. Response A\n2. Response B\nbut I disagree.\n\
@@ -365,4 +391,93 @@ fn stored_layers_are_checked_before_use() {
         layer.train(&format!("unit {i}"), &input, true);
     }
     assert_eq!(layer.len(), darm_council::ternary::MAX_UNITS);
+}
+
+fn child(name: &str, group: &[&str]) -> Member {
+    Member {
+        group: group.iter().map(|g| g.to_string()).collect(),
+        ..member(name, Rank::Reflex)
+    }
+}
+
+#[test]
+fn children_decide_within_their_group_before_competing_upward() {
+    let members = [
+        child("bitnet-0", &["code", "rust"]),
+        child("bitnet-1", &["code", "rust"]),
+        child("bitnet-2", &["code", "rust"]),
+        child("bitnet-3", &["prose"]),
+        child("bitnet-4", &["prose"]),
+        child("bitnet-5", &["prose"]),
+    ];
+    let plan = roster::form(&members, Shape::default()).unwrap();
+    assert_eq!(plan.chambers.len(), 2);
+    for chamber in &plan.chambers {
+        assert!(chamber.iter().all(|m| m.group == chamber[0].group));
+    }
+    let mut learned = Learned::default();
+    let v = run(start(&members, NO_AUDIT), &mut learned, one_good).unwrap();
+    assert_eq!(v.text, "excellent answer");
+    assert_eq!(
+        v.calls, 16,
+        "6 proposals, 6 group ballots, 4 for the two winners"
+    );
+}
+
+#[test]
+fn groups_too_small_to_vote_still_reach_a_decision() {
+    let members = [
+        child("bitnet-0", &["a", "b", "c"]),
+        child("bitnet-1", &["d"]),
+        child("bitnet-2", &[]),
+    ];
+    let mut learned = Learned::default();
+    let v = run(start(&members, NO_AUDIT), &mut learned, one_good).unwrap();
+    assert_eq!(v.text, "excellent answer");
+    assert_eq!(v.calls, 6, "3 proposals, then 3 ballots once all meet");
+}
+
+#[test]
+fn a_manifest_cannot_name_files_outside_its_directory() {
+    use darm_council::children::Manifest;
+    let entry = |name: &str, group: &str| {
+        format!(
+            r#"{{"version":1,"children":[{{"name":"{name}","rank":"reflex","group":[{group}],"sha256":"{}"}}]}}"#,
+            "a".repeat(64)
+        )
+    };
+    assert!(Manifest::parse(entry("bitnet-2b", r#""code""#).as_bytes()).is_ok());
+    for (name, group) in [
+        ("../x", ""),
+        ("a/b", ""),
+        (".hidden", ""),
+        ("A", ""),
+        ("x]\n[y", ""),
+        ("ok", r#"".."  "#),
+        ("ok", r#""a","b","c","d""#),
+    ] {
+        assert!(
+            Manifest::parse(entry(name, group).as_bytes()).is_err(),
+            "{name} {group}"
+        );
+    }
+}
+
+#[test]
+fn two_reflex_models_return_the_more_trusted_answer_unrewritten() {
+    let trusted = Member {
+        standing: 1_400,
+        ..member("bitnet-1", Rank::Reflex)
+    };
+    let members = [member("bitnet-0", Rank::Reflex), trusted];
+    let mut learned = Learned::default();
+    let v = run(start(&members, NO_AUDIT), &mut learned, |call| {
+        assert!(
+            matches!(call.prompt, Prompt::Original),
+            "a reflex model must not chair"
+        );
+        Some(format!("answer of {}", call.member.model))
+    })
+    .unwrap();
+    assert_eq!((v.text.as_str(), v.calls), ("answer of bitnet-1", 2));
 }

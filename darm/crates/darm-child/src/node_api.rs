@@ -1,0 +1,144 @@
+//! The running node: what it serves, what its council has learned, and one
+//! council turn at a time.
+
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const QUICK: Duration = Duration::from_secs(4);
+/// Longer than the node allows a turn.
+const TURN: Duration = Duration::from_secs(180);
+const MAX_ANSWER_TOKENS: u32 = 200;
+
+#[derive(Clone)]
+pub struct Node {
+    http: reqwest::Client,
+    api: String,
+    console: String,
+}
+
+/// One answered question.
+#[derive(Debug, Clone, Default)]
+pub struct Answer {
+    pub text: String,
+    /// Decision id, when a council decided.
+    pub decision: Option<String>,
+    pub calls: u32,
+    pub escalated: bool,
+}
+
+/// Both addresses are plain HTTP without credentials, so only this machine.
+fn local(url: &str) -> Result<String, String> {
+    let url = url.trim_end_matches('/');
+    url.strip_prefix("http://")
+        .and_then(|authority| authority.parse::<std::net::SocketAddr>().ok())
+        .filter(|address| address.ip().is_loopback())
+        .map(|_| url.to_string())
+        .ok_or_else(|| format!("{url}: must look like http://127.0.0.1:9337"))
+}
+
+/// Read `id=..;levels=..;calls=..` from the council header.
+fn read_header(header: &str, answer: &mut Answer) {
+    for (key, value) in header.split(';').filter_map(|part| part.split_once('=')) {
+        match key.trim() {
+            "id" => answer.decision = Some(value.to_string()),
+            "calls" => answer.calls = value.parse().unwrap_or(0),
+            "escalated" => answer.escalated = value == "true",
+            _ => {}
+        }
+    }
+}
+
+impl Node {
+    pub fn new(api: &str, console: &str) -> Result<Self, String> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            http,
+            api: local(api)?,
+            console: local(console)?,
+        })
+    }
+
+    /// Model ids the node lists; `None` when it does not answer.
+    pub async fn models(&self) -> Option<Vec<String>> {
+        let url = format!("{}/v1/models", self.api);
+        let reply = self.http.get(url).timeout(QUICK).send().await.ok()?;
+        let body: Value = reply.json().await.ok()?;
+        let ids = body.get("data")?.as_array()?.iter();
+        Some(
+            ids.filter_map(|m| m.get("id")?.as_str())
+                // Virtual models cannot sit on a council.
+                .filter(|id| !matches!(*id, "darm" | "mesh" | "auto"))
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
+    async fn tool(&self, name: &str, args: &Value) -> Option<Value> {
+        let url = format!("{}/api/plugins/darm/tools/{name}", self.console);
+        let reply = self.http.post(url).timeout(QUICK).json(args).send().await;
+        let reply = reply.ok()?.error_for_status().ok()?;
+        reply.json().await.ok()
+    }
+
+    pub async fn council(&self) -> Option<Value> {
+        self.tool("darm_council_status", &json!({})).await
+    }
+
+    /// Tell the council whether its answer was right.
+    pub async fn report(&self, decision: &str, helped: bool) -> bool {
+        let args = json!({"id": decision, "helped": helped});
+        let reply = self.tool("darm_council_feedback", &args).await;
+        reply.is_some_and(|r| r.get("accepted") == Some(&Value::Bool(true)))
+    }
+
+    /// Ask the council one question. Memory is off in both directions: an
+    /// answer remembered from an earlier round would look like learning.
+    pub async fn ask(&self, prompt: &str) -> Result<Answer, String> {
+        let body = json!({
+            "model": "darm",
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": MAX_ANSWER_TOKENS,
+            "temperature": 0,
+            "darm": {"council": true, "recall": false, "remember": false},
+        });
+        let url = format!("{}/v1/chat/completions", self.api);
+        let request = self.http.post(url).timeout(TURN).json(&body);
+        let reply = request
+            .send()
+            .await
+            .map_err(|_| "the node did not answer".to_string())?;
+        let status = reply.status();
+        let mut answer = Answer::default();
+        if let Some(header) = reply.headers().get("x-darm-council") {
+            read_header(header.to_str().unwrap_or_default(), &mut answer);
+        }
+        let body: Value = reply.json().await.unwrap_or_default();
+        if !status.is_success() {
+            let why = body.pointer("/error/message").and_then(Value::as_str);
+            return Err(why.unwrap_or("the node refused the question").to_string());
+        }
+        let text = body.pointer("/choices/0/message/content");
+        answer.text = text.and_then(Value::as_str).unwrap_or_default().into();
+        Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_machine_and_only_real_headers() {
+        assert!(Node::new("http://127.0.0.1:9337/", "http://[::1]:3131").is_ok());
+        assert!(Node::new("http://192.168.1.4:9337", "http://127.0.0.1:3131").is_err());
+        assert!(Node::new("http://127.0.0.1:1@evil.test", "http://127.0.0.1:3131").is_err());
+        let mut answer = Answer::default();
+        read_header("id=ab;levels=1;calls=6;escalated=true;x", &mut answer);
+        assert_eq!(answer.decision.as_deref(), Some("ab"));
+        assert_eq!((answer.calls, answer.escalated), (6, true));
+    }
+}

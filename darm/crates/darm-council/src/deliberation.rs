@@ -7,14 +7,19 @@
 //! 4. The upper council reviews the finalists when the base did not agree,
 //!    when the gate says this kind of question needs it, or on an audit.
 //! 5. If there is still no clear winner, the chair synthesizes one answer.
+//!    Without a member fit to chair, the most trusted answer is returned.
+//!
+//! Answers from nested groups first compete inside their group, then level by
+//! level toward the top.
 //!
 //! A council that agrees early stops early: the common case costs only the
 //! base proposals and one round of ballots.
 
 use crate::ballot;
 use crate::learning::{Learned, Trace};
-use crate::roster::{Member, Plan};
+use crate::roster::{self, Member, Plan, Rank};
 use crate::ternary::Trits;
+use std::collections::BTreeMap;
 
 /// Hard ceiling on model calls in one deliberation.
 pub const MAX_CALLS: usize = 48;
@@ -22,10 +27,15 @@ pub const MAX_CALLS: usize = 48;
 /// What to send to a member.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prompt {
-    /// The caller's own request, unchanged.
+    /// The caller's own request.
     Original,
     /// Rank anonymized answers; self-contained.
-    Review { system: String, user: String },
+    Review {
+        system: String,
+        user: String,
+        /// Generation limit: an abandoned ballot must not run on.
+        max_tokens: u32,
+    },
     /// Write one answer from the candidates. The caller should add this to
     /// the original conversation so the chair keeps its context.
     Synthesis { system: String, user: String },
@@ -85,6 +95,8 @@ struct Proposal {
     call: usize,
     member: Member,
     text: String,
+    /// Where in the child tree this answer currently competes.
+    path: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -97,7 +109,10 @@ struct Chamber {
 struct Tally {
     winner: usize,
     loser: usize,
+    /// 0 without a quorum: too few usable ballots to call it agreement.
     share_milli: u32,
+    /// More than half of the ballots asked for were usable.
+    quorum: bool,
 }
 
 /// Which proposals one ballot call was shown, in the order shown.
@@ -212,6 +227,7 @@ impl Deliberation {
                 let text = reply.filter(|t| !t.trim().is_empty())?;
                 Some(Proposal {
                     call: base + i,
+                    path: call.member.group.clone(),
                     member: call.member,
                     text,
                 })
@@ -259,11 +275,20 @@ impl Deliberation {
 
     fn ballot_call(&self, voter: &Member, proposals: &[Proposal], shown: &[usize]) -> Call {
         let texts: Vec<&str> = shown.iter().map(|i| proposals[*i].text.as_str()).collect();
+        let (question, nonce) = (&self.question, self.nonce());
+        let (user, max_tokens) = if voter.rank == Rank::Reflex {
+            let brief = ballot::brief_prompt(question, &nonce, &texts);
+            (brief, ballot::brief_tokens(texts.len()))
+        } else {
+            let review = ballot::review_prompt(question, &nonce, &texts);
+            (review, ballot::REVIEW_TOKENS)
+        };
         Call {
             member: voter.clone(),
             prompt: Prompt::Review {
                 system: ballot::REVIEW_SYSTEM.to_string(),
-                user: ballot::review_prompt(&self.question, &self.nonce(), &texts),
+                user,
+                max_tokens,
             },
         }
     }
@@ -302,16 +327,42 @@ impl Deliberation {
         (calls, ballots)
     }
 
-    fn review(&mut self, chambers: Vec<Chamber>, learned: &mut Learned) {
-        let (calls, ballots) = self.ballots(&chambers);
-        if calls.is_empty() || !self.room_for(calls.len()) {
-            // Nobody can vote (too few answers) or the budget is spent.
-            let finalists = chambers.into_iter().flat_map(|c| c.proposals).collect();
-            self.conclude(finalists, None, learned);
-            return;
+    /// Two finalists cannot judge each other, so when they are all that is
+    /// left every other base member votes.
+    fn seat_jury(&self, chambers: &mut [Chamber]) {
+        if let [only] = chambers
+            && only.proposals.len() == 2
+            && only.proposals.iter().all(|p| p.path.is_empty())
+        {
+            only.voters = self.plan.chambers.concat();
         }
-        self.phase = Phase::Review(chambers, ballots);
-        self.emit(calls);
+    }
+
+    /// Put these chambers to the vote. Where nobody can vote, nested answers
+    /// still move up the tree until someone can.
+    fn review(&mut self, mut chambers: Vec<Chamber>, learned: &mut Learned) {
+        loop {
+            self.seat_jury(&mut chambers);
+            let (calls, ballots) = self.ballots(&chambers);
+            let affordable = self.room_for(calls.len());
+            if !calls.is_empty() && affordable {
+                self.phase = Phase::Review(chambers, ballots);
+                self.emit(calls);
+                return;
+            }
+            let mut proposals: Vec<Proposal> =
+                chambers.into_iter().flat_map(|c| c.proposals).collect();
+            let nested = proposals.iter().any(|p| !p.path.is_empty());
+            if !affordable || !nested {
+                // No vote to go by, so trust decides.
+                let trust = |p: &Proposal| (p.member.rank, p.member.standing);
+                proposals.sort_by_key(|p| std::cmp::Reverse(trust(p)));
+                self.conclude(proposals, None, learned);
+                return;
+            }
+            chambers = lift(proposals, self.plan.chamber_size);
+            self.levels += 1;
+        }
     }
 
     fn on_ballots(
@@ -331,10 +382,12 @@ impl Deliberation {
                 continue;
             };
             let winner = &chamber.proposals[tally.winner];
-            learned.peer_verdict(
-                &winner.member.key(),
-                Some(&chamber.proposals[tally.loser].member.key()),
-            );
+            if tally.quorum {
+                learned.peer_verdict(
+                    &winner.member.key(),
+                    Some(&chamber.proposals[tally.loser].member.key()),
+                );
+            }
             winners.push(winner.clone());
             shares.push(tally.share_milli);
         }
@@ -350,6 +403,10 @@ impl Deliberation {
             }
             let clear = clear.filter(|_| agreed).map(|pick| (pick, shares[0]));
             self.conclude(finalists, clear, learned);
+        } else if winners.iter().any(|p| !p.path.is_empty()) {
+            // Each group's winners compete one level up the tree.
+            self.levels += 1;
+            self.review(lift(winners, self.plan.chamber_size), learned);
         } else if narrowed && winners.len() > self.plan.chamber_size {
             // Too many finalists for one chamber: another level of chambers,
             // each delegate voting among its peers.
@@ -490,22 +547,25 @@ impl Deliberation {
         );
     }
 
-    fn chair(&self, finalists: &[Proposal]) -> Member {
-        self.plan
-            .upper
-            .first()
-            .unwrap_or(&finalists[0].member)
-            .clone()
+    /// Who writes one answer out of several. Never a reflex model: weighing
+    /// and rewriting is what they do worst, and they echo the instructions.
+    fn chair(&self, finalists: &[Proposal]) -> Option<Member> {
+        let best = finalists.iter().map(|p| &p.member);
+        let best = best.rev().max_by_key(|m| m.rank);
+        let chair = self.plan.upper.first().or(best);
+        chair.filter(|m| m.rank > Rank::Reflex).cloned()
     }
 
     /// Ask the chair for one answer. `finalists[0]` is the answer if that is
     /// not possible: the round's winner where there was one.
     fn synthesize(&mut self, mut finalists: Vec<Proposal>) {
-        if (finalists.len() < 2 && !self.escalated) || !self.room_for(1) {
+        let alone = finalists.len() < 2 && !self.escalated;
+        let chair = self.chair(&finalists);
+        let Some(chair) = chair.filter(|_| !alone && self.room_for(1)) else {
             let pick = finalists.swap_remove(0);
             self.accept(pick, 0);
             return;
-        }
+        };
         let texts: Vec<&str> = finalists.iter().map(|p| p.text.as_str()).collect();
         let user = format!(
             "Question:\n{}\n\nCandidate answers from a council, which did not settle on one:\n\n{}\
@@ -515,7 +575,7 @@ impl Deliberation {
             ballot::fenced(&self.nonce(), &texts)
         );
         let call = Call {
-            member: self.chair(&finalists),
+            member: chair,
             prompt: Prompt::Synthesis {
                 system: ballot::REVIEW_SYSTEM.to_string(),
                 user,
@@ -594,8 +654,37 @@ impl Deliberation {
     }
 }
 
+fn chamber_of(proposals: Vec<Proposal>) -> Chamber {
+    Chamber {
+        voters: proposals.iter().map(|p| p.member.clone()).collect(),
+        proposals,
+    }
+}
+
+/// Move the deepest answers one level up and seat answers that now share a
+/// path together.
+fn lift(mut proposals: Vec<Proposal>, size: usize) -> Vec<Chamber> {
+    let deepest = proposals.iter().map(|p| p.path.len()).max().unwrap_or(0);
+    let mut groups: BTreeMap<Vec<String>, Vec<Proposal>> = BTreeMap::new();
+    for mut proposal in proposals.drain(..) {
+        if proposal.path.len() == deepest {
+            proposal.path.pop();
+        }
+        groups
+            .entry(proposal.path.clone())
+            .or_default()
+            .push(proposal);
+    }
+    groups
+        .into_values()
+        .flat_map(|group| roster::chambers(group, size))
+        .map(chamber_of)
+        .collect()
+}
+
 /// Reputation-weighted Borda count. `share_milli` is the winner's points over
 /// what it would have scored had every ballot that saw it ranked it first.
+/// Without a quorum the winner is only the best guess available.
 fn tally<'a>(
     count: usize,
     cast: impl Iterator<Item = (&'a Ballot, &'a Option<String>)>,
@@ -603,13 +692,16 @@ fn tally<'a>(
 ) -> Option<Tally> {
     let mut points = vec![0u64; count];
     let mut possible = vec![0u64; count];
+    let (mut asked, mut usable) = (0, 0);
     for (ballot, reply) in cast {
+        asked += 1;
         let Some(order) = reply
             .as_deref()
             .and_then(|text| ballot::parse(text, ballot.shown.len()))
         else {
             continue;
         };
+        usable += 1;
         let weight = u64::from(learned.record(&ballot.voter).weight_milli());
         let top = ballot.shown.len() as u64 - 1;
         for (place, label) in order.into_iter().enumerate() {
@@ -624,9 +716,11 @@ fn tally<'a>(
     let ranked = || (0..count).filter_map(|i| share(i).map(|s| (s, points[i], i)));
     let winner = ranked().max_by_key(|(s, p, i)| (*s, *p, std::cmp::Reverse(*i)))?;
     let loser = ranked().min_by_key(|(s, p, i)| (*s, *p, std::cmp::Reverse(*i)))?;
+    let quorum = usable * 2 > asked;
     Some(Tally {
         winner: winner.2,
         loser: loser.2,
-        share_milli: u32::try_from(winner.0).unwrap_or(0),
+        share_milli: u32::try_from(winner.0).unwrap_or(0) * u32::from(quorum),
+        quorum,
     })
 }

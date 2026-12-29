@@ -20,21 +20,35 @@ boards without a GPU can hold a seat.
             ternary gate       1,024 ternary weights per unit: who sits, whether to escalate
 ```
 
-DARM does not link or fork bitnet.cpp. Its llama-server speaks the OpenAI API,
-so it joins through mesh-llm's `openai-endpoint` plugin like any external
-backend:
+DARM does not link or fork bitnet.cpp. Its llama-server speaks the OpenAI API
+on loopback, and the built-in `darm` plugin registers it with the node, so the
+models it serves are *children* nested inside `darm`. No other plugin is
+needed.
+
+## Child models and the studio
+
+[`darm-child`](../crates/darm-child/README.md) converts models, checks them,
+and nests them. The studio is its browser interface: place every model (child
+models and any LLM the mesh already serves) in a tier and group, set how the
+council starts, and train it.
 
 ```bash
-darm/deploy/bitnet/setup-bitnet.sh build          # pinned source, checksum-verified model
-darm/deploy/bitnet/setup-bitnet.sh serve &        # 127.0.0.1:8791
-mesh-llm plugins install openai-endpoint
-darm/deploy/bitnet/setup-bitnet.sh plugin-config  # add to ~/.mesh-llm/config.toml
-DARM_COUNCIL=opt-in mesh-llm serve
+darm/deploy/bitnet/setup-bitnet.sh build      # pinned llama-server and BitNet, checksum-verified
+cargo build --release -p darm-child
+export DARM_LLAMA_SERVER=~/.mesh-llm/bitnet/src/build/bin/llama-server
+darm-child add bitnet-b1.58-2b --gguf ~/.mesh-llm/bitnet/models/ggml-model-i2_s.gguf \
+  --chat-template darm/deploy/bitnet/chat-template.jinja --repeat-penalty-milli 1150
+darm-child studio                             # prints a private link; start the children there
+DARM_COUNCIL=opt-in DARM_COUNCIL_CHILDREN=~/.mesh-llm/darm/children/children.json mesh-llm client
 curl http://localhost:9337/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"darm","messages":[{"role":"user","content":"..."}],"darm":{"council":true}}'
 ```
 
-A model counts as *reflex* when its id contains a `DARM_COUNCIL_REFLEX`
+`mesh-llm client` needs no native runtime; use `serve` on a node that also
+runs models itself. Children in a group (`code/rust`) decide among themselves
+first; each group's winner then competes one level up, as far as the top.
+
+Unless the fabric places it, a model counts as *reflex* when its id contains a `DARM_COUNCIL_REFLEX`
 pattern (default `bitnet,1.58`) or it reports at most 3.5 billion parameters.
 
 ## How the hierarchy forms
@@ -42,7 +56,7 @@ pattern (default `bitnet,1.58`) or it reports at most 3.5 billion parameters.
 | Models available | Shape |
 |---|---|
 | 1 | no council; normal routing |
-| 2 | two proposals; the chair synthesizes (nobody to vote) |
+| 2 | two proposals, nobody to vote: a mid-size or larger model writes one answer from both; two reflex models return the more trusted answer |
 | 3-5 of one rank | one chamber |
 | 6 or more of one rank | several chambers, their winners voting again |
 | more than one rank | the highest rank is held back as the upper council |
@@ -59,6 +73,9 @@ synthesis), applied level by level, with these changes:
 |---|---|
 | Nobody ranks their own answer | removes self-preference |
 | A ballot counts only if it ranks exactly the labels shown | no guessing from free text |
+| Agreement needs usable ballots from more than half the voters | one biased voter is not a consensus; without it the turn escalates |
+| Reflex models are asked for a bare ranking and never chair | they lose the thread when asked to reason first, and echo their instructions when rewriting |
+| Every call has a token limit and half the time left | one member that hangs or rambles cannot use up the turn |
 | Answers are fenced with a marker their authors cannot predict | an answer is untrusted input to its reviewers |
 | Answers are shown in a different order to each reviewer | position bias |
 | Stops as soon as a chamber agrees | the common case is proposals plus one round of ballots |
@@ -88,6 +105,11 @@ generalizes across shared vocabulary only, not meaning.
 | The next message rejects the answer, or `darm_council_feedback` | four times larger, plus gate training |
 | The upper council overturns or confirms the base | trains the escalate unit |
 
+The studio trains on questions with known answers: each result is reported as
+an outcome. This changes the council (whom to trust on what, when to
+escalate), **never the models' own weights**. From 8 questions up, every
+fourth is held out: scored, but not reported.
+
 Weights stay within 0.5-1.5, so no member outvotes two others; old history is
 halved and counters saturate, so a member that changes is re-learned. The
 council can only re-weigh the members it was given: membership, permissions
@@ -104,6 +126,8 @@ votes.
 | `DARM_COUNCIL_MAX_CALLS` | 24 | per turn, 2-48 |
 | `DARM_COUNCIL_AUDIT_MILLI` | 100 | share of agreements escalated anyway |
 | `DARM_COUNCIL_CONSENSUS_MILLI` | 750 | share of ballot points that counts as agreement |
+| `DARM_COUNCIL_CHILDREN` | unset | fabric manifest (`children.json`): child models, placements, and defaults for the settings above, which the variables override |
+| `DARM_COUNCIL_CHILDREN_URL` | `http://127.0.0.1:8791/v1` | where the children are served; loopback only |
 | `DARM_COUNCIL_REFLEX` | `bitnet,1.58` | model-id patterns for the reflex rank |
 
 Responses carry `x-darm-council: id=…;levels=…;calls=…;escalated=…`, `usage`
@@ -121,16 +145,31 @@ sums every call, and `darm_council_status` shows the learned weights.
   like memory outcomes, automatic scoring is off on a public mesh.
 - Learned state is local (`council.json`, owner-only), never gossiped, and
   refused at startup if damaged.
-- Small 1-bit models may often fail to produce a parsable ranking. Those
-  ballots abstain and the turn goes to the chair or falls back; how often has
-  not been measured.
+- Many small models cannot vote. In a small check (10 two-answer ballots each,
+  one right and one wrong answer, order swapped), Qwen2.5-0.5B ranked in a
+  readable form 10 times and put the right answer first 7 times; BitNet
+  b1.58-2B and SmolLM2-360M never produced a readable ranking. **Give the
+  council at least one model that can judge**, in the middle or upper tier.
+- Training scores answers by looking for the expected words, so a rambling
+  answer that contains them counts as right.
 - bitnet.cpp's llama-server has no authentication: keep it on loopback.
 
 ## Verification status
 
-Tested: the protocol and learning with scripted replies; whole `darm` turns
-with a fake host; bitnet.cpp built at the pinned commit, its llama-server
-loading a random-weight I2_S model and answering over the OpenAI API.
-**Not tested:** the real BitNet weights (the download was blocked where this
-was built), a live mesh with the `openai-endpoint` plugin, ARM builds, and
-answer quality.
+Tested with real models on a 4-core CPU: BitNet b1.58-2B-4T (about 21 tokens/s
+on 4 threads), and Qwen2.5-0.5B and SmolLM2-360M converted from safetensors,
+all served as children of one `mesh-llm client` node and answering `darm`
+council turns over HTTP. A three-model turn took 14 to 23 seconds.
+
+A training run through the studio (8 questions, 2 rounds) worked mechanically
+and **showed no improvement**: held-out answers went from 1 of 2 to 0 of 2,
+practice from 5 of 6 to 4 of 5, with one turn unanswered. That is far too few
+questions to conclude anything either way. It ran before the quorum rule was
+added, on a council where only one member could vote.
+
+With Qwen2.5-0.5B moved to the middle tier, three questions each escalated from
+the two base models to it. It wrote all three final answers, correctly, in 14 to
+17 seconds and 4 calls. It was not compared with asking Qwen2.5-0.5B directly.
+
+**Not tested:** a large model in the upper tier, more than one machine, ARM
+builds, and whether a council answers better than its best member.

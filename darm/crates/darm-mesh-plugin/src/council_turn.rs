@@ -32,6 +32,10 @@ type SharedNode = Arc<Mutex<DarmNode>>;
 const COUNCIL_BUDGET: Duration = Duration::from_secs(120);
 /// Calls in flight at once.
 const CONCURRENCY: usize = 4;
+/// Below this a call is not worth splitting the remaining time for.
+const MIN_CALL_TIME: Duration = Duration::from_secs(5);
+/// Longest answer from a member when the caller set no limit.
+const MAX_ANSWER_TOKENS: u32 = 2_048;
 /// Conversation text shown to reviewers.
 const MAX_QUESTION_CHARS: usize = 8_000;
 
@@ -73,12 +77,19 @@ pub(crate) fn seats(
         return Ok(None);
     };
     let input = Trits::from_text(topic);
+    let fabric = &settings.fabric;
     let members: Vec<Member> = candidates
         .iter()
+        .filter(|c| !fabric.council.placed_only || fabric.place(&c.model_id).is_some())
         .map(|c| {
             let route = route_key(c);
+            let place = fabric.place(&c.model_id);
             let mut member = Member {
-                rank: Rank::classify(&c.model_id, c.parameter_count_b, &settings.reflex_patterns),
+                rank: place.map_or_else(
+                    || Rank::classify(&c.model_id, c.parameter_count_b, &settings.reflex_patterns),
+                    |(rank, _)| rank,
+                ),
+                group: place.map(|(_, group)| group.to_vec()).unwrap_or_default(),
                 model: route.model,
                 node: route.node,
                 standing: 0,
@@ -111,16 +122,36 @@ fn question_text(request: &Value) -> String {
     text.chars().skip(skip).collect()
 }
 
+/// A member that never stops would go on using its machine after its call has
+/// timed out, and slow down every later turn.
+fn bounded(mut request: Value) -> Value {
+    let capped = ["max_tokens", "max_completion_tokens"]
+        .iter()
+        .any(|key| request.get(key).is_some_and(Value::is_u64));
+    if !capped && request.is_object() {
+        request["max_tokens"] = json!(MAX_ANSWER_TOKENS);
+    }
+    request
+}
+
 /// The request body for one council call.
 fn body(request: &Value, prompt: &Prompt) -> Value {
     match prompt {
-        Prompt::Original => request.clone(),
-        Prompt::Review { system, user } => json!({"messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]}),
+        Prompt::Original => bounded(request.clone()),
+        Prompt::Review {
+            system,
+            user,
+            max_tokens,
+        } => json!({
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }),
         Prompt::Synthesis { system, user } => {
-            let mut body = request.clone();
+            let mut body = bounded(request.clone());
             // After the operator's system prompt, which keeps precedence.
             inject_memory(&mut body, system.clone());
             if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
@@ -133,6 +164,12 @@ fn body(request: &Value, prompt: &Prompt) -> Value {
 
 fn succeeded(response: &HostInferenceResponse) -> bool {
     (200..300).contains(&response.status_code) && response.body.get("error").is_none()
+}
+
+/// Half of what is left, so a member that hangs costs its own answer and not
+/// the vote that follows.
+fn call_time(remaining: Duration) -> Duration {
+    (remaining / 2).max(MIN_CALL_TIME).min(remaining)
 }
 
 /// One member call, timed. `None` on transport failure or timeout.
@@ -165,6 +202,7 @@ where
             responses.extend(batch.iter().map(|_| None));
             continue;
         }
+        let limit = call_time(remaining);
         let asked: Vec<_> = batch
             .iter()
             .map(|call| {
@@ -173,9 +211,9 @@ where
                     model_id: member.model.clone(),
                     target_node_id: (!member.node.is_empty()).then(|| member.node.clone()),
                     request: body(request, &call.prompt),
-                    timeout_ms: Some(remaining.as_millis().min(u128::from(u64::MAX)) as u64),
+                    timeout_ms: Some(limit.as_millis().min(u128::from(u64::MAX)) as u64),
                 };
-                ask(infer(attempt), remaining)
+                ask(infer(attempt), limit)
             })
             .collect();
         for (call, (response, latency_ms)) in batch.iter().zip(join_all(asked).await) {

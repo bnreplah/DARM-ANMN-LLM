@@ -59,6 +59,7 @@ fn status(node: &SharedNode) -> Value {
         "awaiting_outcome": node.council.pending(),
         "gate_units": node.council.learned.gate.len(),
         "members": members,
+        "fabric": settings.fabric,
     })
 }
 

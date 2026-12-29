@@ -8,7 +8,8 @@
 #
 # Usage:  setup-bitnet.sh build            # fetch, verify, compile
 #         setup-bitnet.sh serve            # run llama-server on 127.0.0.1
-#         setup-bitnet.sh plugin-config    # print the mesh-llm config snippet
+#
+# To run it as a child model next to others, use darm-child instead of `serve`.
 set -euo pipefail
 
 BITNET_REPO=${BITNET_REPO:-https://github.com/microsoft/BitNet.git}
@@ -25,6 +26,11 @@ MODEL=$HOME_DIR/models/$MODEL_FILE
 PORT=${DARM_BITNET_PORT:-8791}
 THREADS=${DARM_BITNET_THREADS:-4}
 CTX=${DARM_BITNET_CTX:-4096}
+REPEAT_PENALTY=${DARM_BITNET_REPEAT_PENALTY:-1.15}
+# The template published with the model (microsoft/bitnet-b1.58-2B-4T,
+# tokenizer_config.json). The one embedded in the GGUF puts an end-of-text
+# token after "Assistant:", and answers loop.
+TEMPLATE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/chat-template.jinja
 
 die() { echo "setup-bitnet: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required"; }
@@ -93,21 +99,12 @@ serve() {
     # Loopback only: llama-server has no authentication of its own. Other
     # devices reach this model through the mesh, over its encrypted transport.
     exec "$SRC/build/bin/llama-server" -m "$MODEL" --alias "$MODEL_ALIAS" \
+        --jinja --chat-template-file "$TEMPLATE" --repeat-penalty "$REPEAT_PENALTY" \
         -c "$CTX" -t "$THREADS" -ngl 0 -cb --host 127.0.0.1 --port "$PORT"
-}
-
-plugin_config() {
-    cat <<EOF
-# Add to ~/.mesh-llm/config.toml after: mesh-llm plugins install openai-endpoint
-[[plugin]]
-name = "openai-endpoint"
-url = "http://127.0.0.1:$PORT/v1"
-EOF
 }
 
 case "${1:-}" in
     build) build ;;
     serve) serve ;;
-    plugin-config) plugin_config ;;
-    *) die "usage: $0 build|serve|plugin-config" ;;
+    *) die "usage: $0 build|serve" ;;
 esac

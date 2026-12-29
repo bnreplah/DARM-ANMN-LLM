@@ -7,6 +7,7 @@
 //! - [`deliberation`]: the protocol, after llm-council's three stages
 //!   (propose, anonymized peer ranking, synthesis), applied level by level.
 //! - [`ballot`]: the review prompt and a strict ballot parser.
+//! - [`children`]: the manifest of child models nested inside `darm`.
 //! - [`ternary`]: a layer of ternary-weight units that learns when to
 //!   escalate and which members to seat.
 //! - [`learning`]: what persists between turns, and how outcomes correct it.
@@ -16,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ballot;
+pub mod children;
 pub mod deliberation;
 pub mod learning;
 pub mod roster;
