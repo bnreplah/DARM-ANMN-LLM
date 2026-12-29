@@ -88,6 +88,12 @@ impl Node {
         self.tool("darm_council_status", &json!({})).await
     }
 
+    /// Make the router forget its stored answers; how many there were.
+    pub async fn router_forget(&self) -> Option<u64> {
+        let reply = self.tool("darm_router_forget", &json!({})).await?;
+        reply.get("forgotten")?.as_u64()
+    }
+
     /// Tell the council whether its answer was right.
     pub async fn report(&self, decision: &str, helped: bool) -> bool {
         let args = json!({"id": decision, "helped": helped});
@@ -103,7 +109,8 @@ impl Node {
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": MAX_ANSWER_TOKENS,
             "temperature": 0,
-            "darm": {"council": true, "recall": false, "remember": false},
+            // Fresh every time: a remembered answer would measure nothing.
+            "darm": {"council": true, "recall": false, "remember": false, "router": false},
         });
         let url = format!("{}/v1/chat/completions", self.api);
         let request = self.http.post(url).timeout(TURN).json(&body);

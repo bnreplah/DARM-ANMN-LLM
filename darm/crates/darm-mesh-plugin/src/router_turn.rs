@@ -10,7 +10,7 @@ use darm_core::Hash32;
 use darm_core::time::now_ms;
 use darm_council::deliberation::{Call, Prompt};
 use darm_council::learning::Trace;
-use darm_council::roster::{Member, Plan};
+use darm_council::roster::{Member, Plan, Rank};
 use darm_council::router::{self, Route};
 use darm_council::ternary::Trits;
 use darm_swarm::RouteKey;
@@ -66,7 +66,8 @@ where
         .map(|r| r.as_ref().and_then(|r| assistant_text(&r.body)))
         .collect();
     spent.responses.extend(batch);
-    router::passes(&replies)
+    let checks = lock(node).config.council.router_checks;
+    router::passes(&replies, checks)
 }
 
 /// Hold the decision for feedback, as council decisions are.
@@ -79,6 +80,19 @@ fn await_outcome(node: &mut DarmNode, turn: &Turn<'_>, answer: &str, author: &st
     };
     node.council.await_outcome(id, turn.topic, trace, now_ms());
     id
+}
+
+/// The stored author as a member, so copies of it are recognized.
+fn author_of(decision: &Decision) -> Member {
+    let route = route_of(&decision.author);
+    Member {
+        model: route.model,
+        node: route.node,
+        rank: Rank::Reflex,
+        standing: 0,
+        group: Vec::new(),
+        digest: decision.author_digest.clone(),
+    }
 }
 
 fn route_of(author: &str) -> RouteKey {
@@ -171,6 +185,7 @@ where
             question: turn.topic.to_string(),
             answer: answer.clone(),
             author: author.key(),
+            author_digest: author.digest.clone(),
             path: Via::Solo,
             verified_by: verifiers.iter().map(Member::key).collect(),
             calls,
@@ -200,6 +215,14 @@ where
         replayed: false,
         settled: None,
     })
+}
+
+fn digest_of(node: &DarmNode, model: &str) -> Option<String> {
+    let children = &node.config.council.fabric.children;
+    children
+        .iter()
+        .find(|child| child.name == model)
+        .map(|child| child.sha256.clone())
 }
 
 /// The full council, remembering its decision when it reached one.
@@ -234,6 +257,7 @@ where
     if let (Some(settled), Some(answer), false) =
         (routed.settled, answer, cut_short(&routed.response.body))
     {
+        let author_digest = digest_of(&node, &routed.route.model);
         node.router.record(
             key,
             Decision {
@@ -241,6 +265,7 @@ where
                 question,
                 answer,
                 author: format!("{}@{}", routed.route.model, routed.route.node),
+                author_digest,
                 path: Via::Council,
                 verified_by: Vec::new(),
                 calls: settled.calls + extra,
@@ -273,13 +298,14 @@ where
     let (stored, route) = {
         let node = lock(node);
         let ttl = node.config.council.router_ttl_ms;
+        let checks = node.config.council.router_checks;
         let stored = node.router.lookup(&key, ttl, now_ms()).cloned();
         let route = match &stored {
-            Some(decision) => router::recognized(&plan, &decision.author),
+            Some(decision) => router::recognized(&plan, &author_of(decision), checks),
             None => {
                 let input = Trits::from_text(turn.topic);
                 let doubted = node.council.learned.wants_escalation(&input);
-                router::judge(&plan, turn.topic, doubted)
+                router::judge(&plan, turn.topic, doubted, checks)
             }
         };
         (stored, route)

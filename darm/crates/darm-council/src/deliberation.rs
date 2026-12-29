@@ -115,6 +115,10 @@ struct Tally {
     quorum: bool,
 }
 
+fn wrote_none(member: &Member, finalists: &[Proposal]) -> bool {
+    finalists.iter().all(|p| !p.member.same_model(member))
+}
+
 /// Which proposals one ballot call was shown, in the order shown.
 #[derive(Debug)]
 struct Ballot {
@@ -310,7 +314,7 @@ impl Deliberation {
             for voter in &chamber.voters {
                 let key = voter.key();
                 let others: Vec<usize> = (0..chamber.proposals.len())
-                    .filter(|i| chamber.proposals[*i].member.key() != key)
+                    .filter(|i| !chamber.proposals[*i].member.same_model(voter))
                     .collect();
                 if others.len() < 2 {
                     continue;
@@ -473,7 +477,7 @@ impl Deliberation {
         for voter in upper {
             let key = voter.key();
             let others: Vec<usize> = (0..finalists.len())
-                .filter(|i| finalists[*i].member.key() != key)
+                .filter(|i| !finalists[*i].member.same_model(voter))
                 .collect();
             if others.len() < 2 {
                 continue;
@@ -489,7 +493,8 @@ impl Deliberation {
         // With one finalist there is nothing to rank: the chair checks it by
         // writing its own answer from it.
         if calls.is_empty() {
-            if !self.room_for(1) {
+            let another = upper.iter().any(|m| wrote_none(m, finalists));
+            if !another || !self.room_for(1) {
                 return false;
             }
             self.escalated = true;
@@ -552,7 +557,10 @@ impl Deliberation {
     fn chair(&self, finalists: &[Proposal]) -> Option<Member> {
         let best = finalists.iter().map(|p| &p.member);
         let best = best.rev().max_by_key(|m| m.rank);
-        let chair = self.plan.upper.first().or(best);
+        // Preferably one that wrote none of what it is judging.
+        let upper = &self.plan.upper;
+        let independent = upper.iter().find(|m| wrote_none(m, finalists));
+        let chair = independent.or(upper.first()).or(best);
         chair.filter(|m| m.rank > Rank::Reflex).cloned()
     }
 

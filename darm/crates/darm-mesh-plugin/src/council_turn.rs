@@ -95,6 +95,11 @@ pub(crate) fn seats(
                 model: route.model,
                 node: route.node,
                 standing: 0,
+                digest: fabric
+                    .children
+                    .iter()
+                    .find(|child| child.name == c.model_id)
+                    .map(|child| child.sha256.clone()),
             };
             member.standing = node.council.learned.standing(&member.key(), &input);
             member

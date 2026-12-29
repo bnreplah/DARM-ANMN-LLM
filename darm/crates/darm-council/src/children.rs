@@ -62,6 +62,14 @@ pub struct Startup {
     pub audit_milli: Option<u32>,
     /// Seat only the models this manifest names.
     pub placed_only: bool,
+    /// Put the decision router in front of the council (`DARM_ROUTER`).
+    pub router: Option<bool>,
+    /// Hours a decision is recognized, 1 to 720.
+    pub router_ttl_hours: Option<u32>,
+    /// Different models that must approve an answer, 1 to 3.
+    pub router_min_verifiers: Option<u32>,
+    /// `middle` (middle and upper tiers may verify) or `upper`.
+    pub router_verifier: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +183,25 @@ impl Manifest {
         let mode = self.council.mode.as_deref();
         if !matches!(mode, None | Some("off" | "opt-in" | "always")) {
             return Err("council mode must be off, opt-in or always".into());
+        }
+        let council = &self.council;
+        if council
+            .router_ttl_hours
+            .is_some_and(|h| !(1..=720).contains(&h))
+        {
+            return Err("router memory must be 1 to 720 hours".into());
+        }
+        if council
+            .router_min_verifiers
+            .is_some_and(|n| !(1..=3).contains(&n))
+        {
+            return Err("router verifiers must be 1 to 3".into());
+        }
+        if !matches!(
+            council.router_verifier.as_deref(),
+            None | Some("middle" | "upper")
+        ) {
+            return Err("router verifier must be middle or upper".into());
         }
         Ok(())
     }

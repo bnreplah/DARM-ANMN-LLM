@@ -158,6 +158,7 @@ impl Studio {
             .route("/children", post(add_child))
             .route("/children/{name}", delete(remove_child))
             .route("/serving", post(set_serving))
+            .route("/router", delete(forget_router))
             .route("/examples", get(examples))
             .route("/training", post(start_training).delete(stop_training))
             .layer(axum::middleware::from_fn_with_state(
@@ -380,6 +381,12 @@ async fn remove_child(State(inner): State<App>, UrlPath(name): UrlPath<String>) 
     let mut library = Library::open(&inner.settings.dir).map_err(refuse)?;
     library.remove(&name).map_err(refuse)?;
     Ok(Json(json!({"removed": true})))
+}
+
+async fn forget_router(State(inner): State<App>) -> Reply {
+    let forgotten = inner.settings.node.router_forget().await;
+    let forgotten = forgotten.ok_or_else(|| refuse("the node is not reachable"))?;
+    Ok(Json(json!({"forgotten": forgotten})))
 }
 
 #[derive(Deserialize)]

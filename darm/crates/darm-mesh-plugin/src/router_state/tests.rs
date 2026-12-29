@@ -7,6 +7,7 @@ fn decision(answer: &str, at_ms: u64) -> Decision {
         question: "which port".into(),
         answer: answer.into(),
         author: "m@".into(),
+        author_digest: None,
         path: Via::Solo,
         verified_by: vec!["big@".into()],
         calls: 2,
@@ -49,6 +50,9 @@ fn decisions_persist_chain_back_and_can_be_revoked() {
     assert_eq!(state.len(), 1);
     state.follow_up(id, "that's wrong", 70);
     assert_eq!(state.len(), 0);
+    assert_eq!(RouterState::open(&path).unwrap().len(), 0);
+    state.record(key, decision("again", 80));
+    assert_eq!(state.clear().unwrap(), 1);
     assert_eq!(RouterState::open(&path).unwrap().len(), 0);
     #[cfg(unix)]
     {

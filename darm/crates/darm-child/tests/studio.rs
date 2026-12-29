@@ -114,3 +114,26 @@ async fn a_model_is_imported_placed_and_saved() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reply["error"], "the node is not reachable");
 }
+
+#[tokio::test]
+async fn router_settings_are_saved_within_their_bounds() {
+    let studio = start().await;
+    let save = |council: Value| json!({"seats": [], "council": council});
+    let good = json!({"router": true, "router_min_verifiers": 2, "router_verifier": "upper",
+        "router_ttl_hours": 24});
+    let (status, _) = studio.api(Method::PUT, "/fabric", save(good)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = studio.api(Method::GET, "/state", Value::Null).await;
+    assert_eq!(state["fabric"]["council"]["router_min_verifiers"], 2);
+    for bad in [
+        json!({"router_min_verifiers": 0}),
+        json!({"router_ttl_hours": 100000}),
+        json!({"router_verifier": "anyone"}),
+    ] {
+        let (status, _) = studio.api(Method::PUT, "/fabric", save(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // No node to forget anything on.
+    let (status, _) = studio.api(Method::DELETE, "/router", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -2,9 +2,10 @@
 //! costs and sends its prompt to more peers, so the operator turns it on.
 
 use darm_core::{DarmError, Result};
-use darm_council::children::Manifest;
+use darm_council::children::{Manifest, Startup};
 use darm_council::deliberation::{MAX_CALLS, Params};
 use darm_council::roster::Shape;
+use darm_council::router::{Checks, MAX_VERIFIERS};
 
 const DEFAULT_CHILDREN_URL: &str = "http://127.0.0.1:8791/v1";
 
@@ -41,6 +42,9 @@ pub struct CouncilSettings {
     pub router: bool,
     /// How long a stored decision is recognized (`DARM_ROUTER_TTL_HOURS`).
     pub router_ttl_ms: u64,
+    /// Who may verify, and how many (`DARM_ROUTER_VERIFIER`,
+    /// `DARM_ROUTER_MIN_VERIFIERS`).
+    pub router_checks: Checks,
 }
 
 const HOUR_MS: u64 = 60 * 60 * 1_000;
@@ -61,6 +65,7 @@ impl Default for CouncilSettings {
             children_url: None,
             router: false,
             router_ttl_ms: 168 * HOUR_MS,
+            router_checks: Checks::default(),
         }
     }
 }
@@ -86,6 +91,43 @@ fn read_manifest(path: &str) -> Result<Manifest> {
     let reject = |why: String| DarmError::Rejected(format!("DARM_COUNCIL_CHILDREN: {why}"));
     let bytes = std::fs::read(path).map_err(|e| reject(e.kind().to_string()))?;
     Manifest::parse(&bytes).map_err(reject)
+}
+
+/// `DARM_ROUTER*`, over the manifest's values.
+fn router_settings(
+    get: &dyn Fn(&str) -> Option<String>,
+    start: &Startup,
+) -> Result<(bool, u64, Checks)> {
+    let word = |key: &str| get(key).map(|v| v.trim().to_ascii_lowercase());
+    let on = match word("DARM_ROUTER").as_deref() {
+        None => start.router.unwrap_or(false),
+        Some("off") => false,
+        Some("on") => true,
+        Some(_) => return Err(DarmError::Rejected("DARM_ROUTER must be off|on".into())),
+    };
+    let verifier = word("DARM_ROUTER_VERIFIER").or_else(|| start.router_verifier.clone());
+    let upper_only = match verifier.as_deref() {
+        None | Some("middle") => false,
+        Some("upper") => true,
+        Some(_) => {
+            return Err(DarmError::Rejected(
+                "DARM_ROUTER_VERIFIER must be middle|upper".into(),
+            ));
+        }
+    };
+    let or = |value: Option<u32>, usual: usize| value.map_or(usual, |v| v as usize);
+    let ttl = or(start.router_ttl_hours, 168);
+    let ttl = number(get, "DARM_ROUTER_TTL_HOURS", ttl, 1..=720)?;
+    let checks = Checks {
+        min_verifiers: number(
+            get,
+            "DARM_ROUTER_MIN_VERIFIERS",
+            or(start.router_min_verifiers, 1),
+            1..=MAX_VERIFIERS,
+        )?,
+        upper_only,
+    };
+    Ok((on, ttl as u64 * HOUR_MS, checks))
 }
 
 /// llama-server has no authentication, so children are reached on loopback
@@ -148,16 +190,11 @@ impl CouncilSettings {
             let n = number(get, key, default as usize, low..=1_000)?;
             Ok(u32::try_from(n).unwrap_or(default))
         };
-        let router = match get("DARM_ROUTER").map(|v| v.trim().to_ascii_lowercase()) {
-            None => false,
-            Some(v) if v == "off" => false,
-            Some(v) if v == "on" => true,
-            Some(_) => return Err(DarmError::Rejected("DARM_ROUTER must be off|on".into())),
-        };
-        let ttl_hours = number(get, "DARM_ROUTER_TTL_HOURS", 168, 1..=720)?;
+        let (router, router_ttl_ms, router_checks) = router_settings(get, start)?;
         Ok(Self {
             router,
-            router_ttl_ms: ttl_hours as u64 * HOUR_MS,
+            router_ttl_ms,
+            router_checks,
             mode,
             chamber_size: number(get, "DARM_COUNCIL_CHAMBER_SIZE", d.chamber_size, 3..=5)?,
             max_members: number(get, "DARM_COUNCIL_MAX_MEMBERS", d.max_members, 2..=15)?,
@@ -206,6 +243,9 @@ mod tests {
         assert!(!none.router, "the router is off unless asked for");
         assert!(set("DARM_ROUTER", "on").unwrap().router);
         assert!(set("DARM_ROUTER", "maybe").is_err());
+        assert!(set("DARM_ROUTER_VERIFIER", "anyone").is_err());
+        let two = set("DARM_ROUTER_MIN_VERIFIERS", "9").unwrap().router_checks;
+        assert_eq!(two.min_verifiers, 3);
         assert!(set("DARM_COUNCIL_AUDIT_MILLI", "-1").is_err());
     }
 

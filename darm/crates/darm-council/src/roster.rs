@@ -44,9 +44,21 @@ pub struct Member {
     pub standing: i64,
     /// Nesting path of a child model; empty for everything else.
     pub group: Vec<String>,
+    /// SHA-256 of the model file, where it is known (child models).
+    pub digest: Option<String>,
 }
 
 impl Member {
+    /// Whether two members are the same model, wherever each one runs and
+    /// however it is quantized. A model must never check its own answer, so
+    /// this errs toward "same": equal files, or equal names once the
+    /// publisher, format and quantization are removed. A renamed or
+    /// fine-tuned copy cannot be recognized.
+    pub fn same_model(&self, other: &Member) -> bool {
+        family(&self.model) == family(&other.model)
+            || (self.digest.is_some() && self.digest == other.digest)
+    }
+
     pub fn key(&self) -> String {
         format!("{}@{}", self.model, self.node)
     }
@@ -90,7 +102,7 @@ fn seat(mut pool: Vec<Member>, limit: usize) -> Vec<Member> {
     let mut seated: Vec<Member> = Vec::new();
     let mut spare = Vec::new();
     for member in pool {
-        if seated.iter().any(|m| m.model == member.model) {
+        if seated.iter().any(|m| m.same_model(&member)) {
             spare.push(member);
         } else {
             seated.push(member);
@@ -99,6 +111,37 @@ fn seat(mut pool: Vec<Member>, limit: usize) -> Vec<Member> {
     seated.extend(spare);
     seated.truncate(limit);
     seated
+}
+
+/// `org/Name-GGUF:Q4_K_M` and `name-q8_0.gguf` are both `name`.
+fn family(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let mut name = lower.rsplit('/').next().unwrap_or_default();
+    loop {
+        let shorter = name
+            .strip_suffix(".gguf")
+            .or_else(|| name.strip_suffix("-gguf"))
+            .or_else(|| {
+                let at = name.rfind([':', '-', '.'])?;
+                quantization(&name[at + 1..]).then_some(&name[..at])
+            });
+        match shorter {
+            Some(shorter) if !shorter.is_empty() => name = shorter,
+            _ => return name.to_string(),
+        }
+    }
+}
+
+/// `q4_k_m`, `q8_0`, `iq3_xs`, `i2_s`, `f16`, `bf16`.
+fn quantization(tag: &str) -> bool {
+    let digit_after = |prefix: &str| {
+        tag.strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    matches!(tag, "f16" | "f32" | "bf16")
+        || digit_after("q")
+        || digit_after("iq")
+        || (digit_after("i") && tag.contains('_'))
 }
 
 /// Split into chambers of at least `size`, spreading any remainder, so that

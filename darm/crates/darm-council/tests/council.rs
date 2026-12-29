@@ -13,6 +13,7 @@ fn member(name: &str, rank: Rank) -> Member {
         rank,
         standing: 1_000,
         group: Vec::new(),
+        digest: None,
     }
 }
 
@@ -396,6 +397,7 @@ fn stored_layers_are_checked_before_use() {
 fn child(name: &str, group: &[&str]) -> Member {
     Member {
         group: group.iter().map(|g| g.to_string()).collect(),
+        digest: None,
         ..member(name, Rank::Reflex)
     }
 }
@@ -480,4 +482,42 @@ fn two_reflex_models_return_the_more_trusted_answer_unrewritten() {
     })
     .unwrap();
     assert_eq!((v.text.as_str(), v.calls), ("answer of bitnet-1", 2));
+}
+
+#[test]
+fn a_replica_never_ranks_its_own_models_answer() {
+    let members: Vec<Member> = [
+        ("twin", "n1"),
+        ("twin", "n2"),
+        ("other", "n1"),
+        ("third", "n1"),
+    ]
+    .iter()
+    .map(|(model, node)| Member {
+        node: (*node).into(),
+        ..member(model, Rank::Reflex)
+    })
+    .collect();
+    let mut deliberation = start(&members, NO_AUDIT);
+    let calls = deliberation.calls().to_vec();
+    let replies = calls
+        .iter()
+        .map(|c| Some(format!("answer from {}", c.member.model)))
+        .collect();
+    let mut learned = Learned::default();
+    deliberation.replies(replies, &mut learned);
+    let mut twins = 0;
+    for call in deliberation.calls() {
+        let Prompt::Review { user, .. } = &call.prompt else {
+            continue;
+        };
+        let own = format!("answer from {}", call.member.model);
+        assert!(
+            !user.contains(&own),
+            "{} saw its own model",
+            call.member.model
+        );
+        twins += usize::from(call.member.model == "twin");
+    }
+    assert!(twins > 0, "replicas still vote on other models");
 }

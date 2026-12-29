@@ -45,19 +45,57 @@ fn base(plan: &Plan) -> impl Iterator<Item = &Member> {
     plan.chambers.iter().flatten()
 }
 
-/// Who may check an answer by `author` (a [`Member::key`]) of rank `floor`:
-/// never the author, never a reflex model, nobody ranked below the author.
-fn verifiers(plan: &Plan, author: &str, floor: Rank) -> Vec<Member> {
+/// What a check needs before it counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checks {
+    /// Different models that must approve, 1 to [`MAX_VERIFIERS`].
+    pub min_verifiers: usize,
+    /// Only the largest tier may verify.
+    pub upper_only: bool,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self {
+            min_verifiers: 1,
+            upper_only: false,
+        }
+    }
+}
+
+impl Checks {
+    fn lowest_rank(self) -> Rank {
+        if self.upper_only {
+            Rank::Consolidator
+        } else {
+            Rank::Deliberative
+        }
+    }
+}
+
+/// Who may check an answer by `author`: different models from the author and
+/// from each other, never a reflex model, nobody ranked below `floor`. Empty
+/// when there are not enough of them.
+fn verifiers(plan: &Plan, author: &Member, floor: Rank, checks: Checks) -> Vec<Member> {
     let mut found: Vec<Member> = plan
         .upper
         .iter()
         .chain(base(plan))
-        .filter(|m| m.rank > Rank::Reflex && m.rank >= floor && m.key() != author)
+        .filter(|m| m.rank >= floor.max(checks.lowest_rank()) && !m.same_model(author))
         .cloned()
         .collect();
     found.sort_by_key(|m| std::cmp::Reverse((m.rank, m.standing)));
-    found.truncate(MAX_VERIFIERS);
-    found
+    let mut distinct: Vec<Member> = Vec::new();
+    for member in found {
+        if !distinct.iter().any(|m| m.same_model(&member)) {
+            distinct.push(member);
+        }
+    }
+    distinct.truncate(MAX_VERIFIERS);
+    if distinct.len() < checks.min_verifiers {
+        distinct.clear();
+    }
+    distinct
 }
 
 /// One short question: no code, one paragraph, at most one question mark.
@@ -73,7 +111,7 @@ pub fn simple(question: &str) -> bool {
 
 /// Initial judgment for a query not seen before. `doubted` is the gate's
 /// opinion that this kind of question needs more than one mind.
-pub fn judge(plan: &Plan, question: &str, doubted: bool) -> Route {
+pub fn judge(plan: &Plan, question: &str, doubted: bool, checks: Checks) -> Route {
     if doubted || !simple(question) {
         return Route::Council;
     }
@@ -82,7 +120,7 @@ pub fn judge(plan: &Plan, question: &str, doubted: bool) -> Route {
     let Some(author) = author else {
         return Route::Council;
     };
-    let checkers = verifiers(plan, &author.key(), author.rank);
+    let checkers = verifiers(plan, author, author.rank, checks);
     if checkers.is_empty() {
         return Route::Council;
     }
@@ -93,8 +131,8 @@ pub fn judge(plan: &Plan, question: &str, doubted: bool) -> Route {
 }
 
 /// A query seen before, whose stored answer `author` wrote.
-pub fn recognized(plan: &Plan, author: &str) -> Route {
-    let checkers = verifiers(plan, author, Rank::Reflex);
+pub fn recognized(plan: &Plan, author: &Member, checks: Checks) -> Route {
+    let checkers = verifiers(plan, author, Rank::Reflex, checks);
     if checkers.is_empty() {
         return Route::Council;
     }
@@ -128,12 +166,13 @@ pub fn verdict(reply: &str) -> Option<bool> {
     }
 }
 
-/// More than half of the verifiers asked said yes. Silence, failures and
-/// anything unreadable count against the answer.
-pub fn passes(replies: &[Option<String>]) -> bool {
+/// More than half of the verifiers asked said yes, and at least the required
+/// number of them. Silence, failures and anything unreadable count against
+/// the answer.
+pub fn passes(replies: &[Option<String>], checks: Checks) -> bool {
     let yes = replies
         .iter()
         .filter(|r| r.as_deref().and_then(verdict) == Some(true))
         .count();
-    yes * 2 > replies.len()
+    yes * 2 > replies.len() && yes >= checks.min_verifiers
 }

@@ -71,7 +71,7 @@ synthesis), applied level by level, with these changes:
 
 | Change | Why |
 |---|---|
-| Nobody ranks their own answer | removes self-preference |
+| Nobody ranks an answer by their own model, replicas included | removes self-preference |
 | A ballot counts only if it ranks exactly the labels shown | no guessing from free text |
 | Agreement needs usable ballots from more than half the voters | one biased voter is not a consensus; without it the turn escalates |
 | Reflex models are asked for a bare ranking and never chair | they lose the thread when asked to reason first, and echo their instructions when rewriting |
@@ -103,9 +103,14 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
   conversations or namespaces. Entries expire (`DARM_ROUTER_TTL_HOURS`, 168).
 - **Simple** means one paragraph, at most 400 characters and one question,
   no code, and the gate has not learned to doubt this kind of question.
-- **Verifiers** are up to three members ranked above reflex, never the
-  answer's author. A majority must reply exactly `YES`. Without a qualified
-  verifier there is no shortcut.
+- **Verifiers** are up to three members ranked above reflex, each a different
+  model from the answer's author and from the other verifiers. A majority, and
+  at least `DARM_ROUTER_MIN_VERIFIERS` of them, must reply exactly `YES`.
+  Without enough qualified verifiers there is no shortcut.
+- **The same model** is the same file (child models), or the same name once
+  publisher, format and quantization are removed, on whatever node. So a
+  replica never verifies or peer-ranks its own model's answer. A renamed or
+  fine-tuned copy cannot be recognized.
 - **Memory** is `decisions.jsonl` in the data directory: a hash-chained log
   (`darm_cortex::SegmentChain`) in which each decision records its path, author,
   verifiers and the entry it replaces. Only checked answers and clear council
@@ -119,7 +124,10 @@ Responses carry `x-darm-router`: `path=recall|solo;verified=true;calls=…`, or
 beyond the council's own and `settled` says the council reached a clear
 decision.
 `{"darm": {"router": false}}` asks for a fresh council. Turns that expand
-`darm.ctx` references are never stored.
+`darm.ctx` references are never stored. The studio sets all four `DARM_ROUTER*`
+values in `children.json`, shows what the router has done and can make it
+forget everything (`darm_router_forget`). Its training always bypasses the
+router.
 
 **A verifier is only as good as its model.** Asked YES or NO about five right
 and five wrong answers, BitNet b1.58-2B accepted all ten, Qwen2.5-0.5B
@@ -178,6 +186,8 @@ votes.
 | `DARM_COUNCIL_CHILDREN_URL` | `http://127.0.0.1:8791/v1` | where the children are served; loopback only |
 | `DARM_ROUTER` | `off` | `on` puts the decision router in front of the council |
 | `DARM_ROUTER_TTL_HOURS` | 168 | how long a decision is recognized, 1-720 |
+| `DARM_ROUTER_MIN_VERIFIERS` | 1 | different models that must approve, 1-3 |
+| `DARM_ROUTER_VERIFIER` | `middle` | `middle`: middle and upper tiers verify; `upper`: upper only |
 | `DARM_COUNCIL_REFLEX` | `bitnet,1.58` | model-id patterns for the reflex rank |
 
 Responses carry `x-darm-council: id=…;levels=…;calls=…;escalated=…`, `usage`

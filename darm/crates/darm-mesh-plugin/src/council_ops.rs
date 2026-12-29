@@ -22,6 +22,7 @@ pub struct CouncilFeedbackArgs {
     pub helped: bool,
 }
 
+const FORGET_DESC: &str = "Make the decision router forget every stored answer";
 const STATUS_DESC: &str = "Council settings, counters and learned member weights";
 const FEEDBACK_DESC: &str =
     "Report once whether a council answer helped; adjusts member weights and escalation";
@@ -29,6 +30,7 @@ const FEEDBACK_DESC: &str =
 pub fn manifest_entries() -> Vec<ManifestEntry> {
     vec![
         operation::<CouncilStatusArgs>("darm_council_status", STATUS_DESC).into(),
+        operation::<CouncilStatusArgs>("darm_router_forget", FORGET_DESC).into(),
         operation::<CouncilFeedbackArgs>("darm_council_feedback", FEEDBACK_DESC).into(),
     ]
 }
@@ -62,6 +64,9 @@ fn status(node: &SharedNode) -> Value {
         "fabric": settings.fabric,
         "router": {
             "enabled": settings.router,
+            "ttl_hours": settings.router_ttl_ms / 3_600_000,
+            "min_verifiers": settings.router_checks.min_verifiers,
+            "verifier": if settings.router_checks.upper_only { "upper" } else { "middle" },
             "remembered": node.router.len(),
             "counters": node.router.counters,
         },
@@ -69,6 +74,18 @@ fn status(node: &SharedNode) -> Value {
 }
 
 pub fn register(router: &mut OperationRouter, node: &SharedNode) {
+    let n = Arc::clone(node);
+    router.add_json(
+        json_schema_operation::<CouncilStatusArgs>("darm_router_forget", FORGET_DESC),
+        move |_args: CouncilStatusArgs, _context| {
+            let n = Arc::clone(&n);
+            Box::pin(async move {
+                let cleared = n.lock().expect("darm node lock").router.clear();
+                let forgotten = cleared.map_err(|e| PluginError::internal(e.to_string()))?;
+                Ok(json!({"forgotten": forgotten}))
+            })
+        },
+    );
     let n = Arc::clone(node);
     router.add_json(
         json_schema_operation::<CouncilStatusArgs>("darm_council_status", STATUS_DESC),

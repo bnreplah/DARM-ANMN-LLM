@@ -131,16 +131,7 @@
       mode.append(el('option', { value, textContent: text }));
     }
     mode.value = council.mode || '';
-    const numbers = STARTUP.map(([name, text, min, max, usual]) => {
-      const input = el('input', {
-        id: name, type: 'number', min, max, placeholder: String(usual), value: council[name] ?? '',
-        onchange: () => {
-          if (!input.reportValidity()) return;
-          change((d) => { d.council[name] = input.value === '' ? null : Number(input.value); });
-        },
-      });
-      return el('label', {}, text, input);
-    });
+    const numbers = STARTUP.map(([name, text, min, max, usual]) => number(name, text, min, max, usual, council));
     const only = el('input', {
       id: 'only', type: 'checkbox', checked: council.placed_only,
       onchange: () => change((d) => { d.council.placed_only = only.checked; }),
@@ -149,11 +140,49 @@
       el('label', { className: 'check' }, only, 'Only ask models placed above'));
   };
 
+  const choice = (id, label, value, options, apply) => {
+    const select = el('select', { id, onchange: () => change((d) => apply(d.council, select.value)) });
+    for (const [option, text] of options) select.append(el('option', { value: option, textContent: text }));
+    select.value = value;
+    return el('label', {}, label, select);
+  };
+  const number = (name, text, min, max, usual, council) => {
+    const input = el('input', {
+      id: name, type: 'number', min, max, placeholder: String(usual), value: council[name] ?? '',
+      onchange: () => {
+        if (!input.reportValidity()) return;
+        change((d) => { d.council[name] = input.value === '' ? null : Number(input.value); });
+      },
+    });
+    return el('label', {}, text, input);
+  };
+
+  const drawRouter = () => {
+    const { council, seats } = current();
+    const on = council.router === true ? 'on' : council.router === false ? 'off' : '';
+    $('router').replaceChildren(
+      choice('router-on', 'Use the router', on,
+        [['', 'Off unless DARM_ROUTER says otherwise'], ['on', 'On'], ['off', 'Off']],
+        (c, v) => { c.router = v === '' ? null : v === 'on'; }),
+      choice('router-verifier', 'Who may verify', council.router_verifier || '',
+        [['', 'Middle and upper tiers'], ['upper', 'Upper council only']],
+        (c, v) => { c.router_verifier = v || null; }),
+      number('router_min_verifiers', 'Different models that must approve', 1, 3, 1, council),
+      number('router_ttl_hours', 'Hours an answer is remembered', 1, 720, 168, council));
+    const tiers = council.router_verifier === 'upper' ? ['consolidator'] : ['consolidator', 'deliberative'];
+    const placed = seats.filter((s) => tiers.includes(s.rank)).length;
+    const need = council.router_min_verifiers || 1;
+    $('router-need').textContent = placed > need ? `${placed} placed models may verify.`
+      : placed === need ? `${placed} placed model(s) may verify, just enough: answers they write themselves cannot be reused.`
+        : `${placed} of the ${need} verifier(s) needed are placed. Unless larger unplaced models join them, every question goes to the council.`;
+  };
+
   const drawFabric = () => {
     // Rebuilding a control someone is typing in would lose their text.
     const focus = document.activeElement?.id;
     drawLanes();
     drawStartup();
+    drawRouter();
     if (focus) $(focus)?.focus();
     $('savebar').hidden = !draft;
   };
@@ -177,6 +206,14 @@
     $('serve').textContent = state.serving ? 'Stop child models' : 'Start child models';
     const quoted = "'" + state.manifest_path.replaceAll("'", "'\\''") + "'";
     $('command').textContent = `DARM_COUNCIL_CHILDREN=${quoted} mesh-llm client`;
+  };
+
+  const drawRouterState = () => {
+    const r = state.council?.router;
+    $('router-state').textContent = !r ? 'The running node is not reachable.'
+      : `Running node: router ${r.enabled ? 'on' : 'off'}, ${r.remembered} answers stored. Since it started: `
+        + `${r.counters.recalled} reused, ${r.counters.solo} answered alone, ${r.counters.council} sent to the council, ${r.counters.refused} refused by verifiers.`;
+    $('forget').disabled = !r?.remembered;
   };
 
   const drawStatus = () => {
@@ -239,6 +276,7 @@
     if (board !== shown && !(draft && shown)) { shown = board; drawFabric(); }
     drawRun();
     drawStatus();
+    drawRouterState();
     drawTraining();
   };
 
@@ -265,6 +303,9 @@
   };
   $('examples').oninput = countExamples;
   $('start').onclick = () => attempt(() => call('POST', '/training', { examples: parseExamples(), rounds: Number($('rounds').value) }));
+  $('forget').onclick = () => {
+    if (confirm('Forget every stored answer on this node?')) attempt(() => call('DELETE', '/router'));
+  };
   $('stop').onclick = () => attempt(() => call('DELETE', '/training'));
 
   for (const [rank, title] of [...TIERS].reverse()) $('add-rank').append(el('option', { value: rank, textContent: title }));

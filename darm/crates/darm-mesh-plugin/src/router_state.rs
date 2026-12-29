@@ -41,6 +41,10 @@ pub struct Decision {
     pub answer: String,
     /// `model@node` of the member that wrote the answer.
     pub author: String,
+    /// The author's model file, when known, so a renamed copy of it cannot
+    /// verify the answer.
+    #[serde(default)]
+    pub author_digest: Option<String>,
     pub path: Via,
     /// Members that checked a solo or recalled answer.
     pub verified_by: Vec<String>,
@@ -310,6 +314,14 @@ impl RouterState {
                 self.revoke(key, now_ms);
             }
         }
+    }
+
+    /// Forget every decision. Returns how many there were.
+    pub fn clear(&mut self) -> Result<usize> {
+        let held = self.live.len();
+        self.live.clear();
+        self.compact()?;
+        Ok(held)
     }
 
     pub fn len(&self) -> usize {
