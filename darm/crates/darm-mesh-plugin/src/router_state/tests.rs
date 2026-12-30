@@ -84,3 +84,28 @@ fn an_edited_log_is_refused_and_a_torn_line_is_dropped() {
     std::fs::write(&path, format!("{second}\n")).unwrap();
     assert!(RouterState::open(&path).is_err(), "removed entry");
 }
+
+#[test]
+fn model_scores_persist_and_bad_ones_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decisions.jsonl");
+    let trial = |approved| Trial {
+        model: "org/Judge-GGUF:Q4_K_M".into(),
+        kind: "math".into(),
+        correct: true,
+        approved: Some(approved),
+    };
+    let mut state = RouterState::open(&path).unwrap();
+    assert_eq!(state.calibrate(&[trial(true), trial(false)], true), 2);
+    let again = RouterState::open(&path).unwrap();
+    assert_eq!(again.skills, state.skills);
+    assert_eq!(again.skills.models["judge"]["math"].right_yes, 1);
+    state.calibrate(&[trial(true)], true);
+    assert_eq!(state.skills.models["judge"]["math"].right_no, 0, "replaced");
+    std::fs::write(
+        dir.path().join("skills.json"),
+        r#"{"models":{"m":{"odd":{}}}}"#,
+    )
+    .unwrap();
+    assert!(RouterState::open(&path).is_err());
+}

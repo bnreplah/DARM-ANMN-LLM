@@ -1,6 +1,7 @@
 //! The running node: what it serves, what its council has learned, and one
 //! council turn at a time.
 
+use darm_council::evidence::Trial;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -86,6 +87,44 @@ impl Node {
 
     pub async fn council(&self) -> Option<Value> {
         self.tool("darm_council_status", &json!({})).await
+    }
+
+    /// One reply from one model, bypassing the council.
+    pub async fn chat(
+        &self,
+        model: &str,
+        system: Option<&str>,
+        user: &str,
+        max_tokens: u32,
+    ) -> Option<String> {
+        let mut messages = vec![json!({"role": "user", "content": user})];
+        if let Some(system) = system {
+            messages.insert(0, json!({"role": "system", "content": system}));
+        }
+        let body = json!({
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        });
+        let url = format!("{}/v1/chat/completions", self.api);
+        let request = self.http.post(url).timeout(TURN).json(&body);
+        let reply = request.send().await.ok()?.error_for_status().ok()?;
+        let body: Value = reply.json().await.ok()?;
+        let text = body.pointer("/choices/0/message/content")?.as_str()?;
+        (!text.trim().is_empty()).then(|| text.to_string())
+    }
+
+    /// Replace these models' router scores with what was just observed.
+    pub async fn calibrate(&self, trials: &[Trial]) -> bool {
+        // Within the node's limit for one call.
+        for (i, chunk) in trials.chunks(4_000).enumerate() {
+            let args = json!({"trials": chunk, "replace": i == 0});
+            if self.tool("darm_router_calibrate", &args).await.is_none() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Make the router forget its stored answers; how many there were.

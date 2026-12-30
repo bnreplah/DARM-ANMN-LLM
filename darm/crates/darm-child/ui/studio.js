@@ -167,6 +167,7 @@
       choice('router-verifier', 'Who may verify', council.router_verifier || '',
         [['', 'Middle and upper tiers'], ['upper', 'Upper council only']],
         (c, v) => { c.router_verifier = v || null; }),
+      number('router_confidence', 'Evidence needed, as odds (4 means 4 to 1)', 2, 100, 4, council),
       number('router_min_verifiers', 'Different models that must approve', 1, 3, 1, council),
       number('router_ttl_hours', 'Hours an answer is remembered', 1, 720, 168, council));
     const tiers = council.router_verifier === 'upper' ? ['consolidator'] : ['consolidator', 'deliberative'];
@@ -257,6 +258,35 @@
       el('p', { className: s.right ? 'hint' : 'hint bad' }, (s.right ? 'Right' : 'Wrong') + (s.held_out ? ', held out' : '')))));
   };
 
+  const table = (heads, rows) => el('table', {},
+    el('thead', {}, el('tr', {}, ...heads.map((h) => el('th', { scope: 'col' }, h)))),
+    el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((c) => el('td', {}, c))))));
+  const share = (t) => (t.of ? `${t.right} of ${t.of}` : 'none seen');
+
+  const drawCalibration = () => {
+    const c = state.calibration;
+    const running = c.state === 'running';
+    $('calibrate').disabled = running || state.training.state === 'running';
+    $('calibrate-stop').disabled = !running;
+    $('calibration').hidden = c.state === 'idle';
+    $('calibration-title').textContent = { idle: '', running: `Calibrating: question ${c.done + 1} of ${c.total}`,
+      finished: 'Calibration finished', stopped: 'Calibration stopped', failed: 'Calibration failed' }[c.state];
+    const out = [];
+    if (c.message) out.push(el('p', { className: 'bad' }, c.message));
+    if (c.models.length) {
+      out.push(table(['Model', 'Own answers right', 'Right answers approved', 'Wrong answers approved'],
+        c.models.map((m) => [m.model, share(m.solved), share(m.approved_right), share(m.approved_wrong)])));
+    }
+    if (c.held_out.length) {
+      out.push(el('h3', {}, 'On questions held back from calibration'),
+        table(['Judge', 'Right answers approved', 'Wrong answers approved'],
+          c.held_out.map((h) => [h.judge, share(h.approved_right), share(h.approved_wrong)])));
+    } else if (c.state === 'finished') {
+      out.push(el('p', { className: 'hint' }, 'Give 8 or more questions to measure the combined panel on ones held back.'));
+    }
+    $('calibration-out').replaceChildren(...out);
+  };
+
   const parseExamples = () => $('examples').value.split('\n').map((l) => l.trim()).filter(Boolean).map((line, i) => {
     const at = line.includes('\t') ? line.lastIndexOf('\t') : line.lastIndexOf('=>');
     if (at < 1) throw new Error(`Line ${i + 1} has no answer. Write: question => answer`);
@@ -278,6 +308,7 @@
     drawStatus();
     drawRouterState();
     drawTraining();
+    drawCalibration();
   };
 
   const show = (name) => {
@@ -306,6 +337,8 @@
   $('forget').onclick = () => {
     if (confirm('Forget every stored answer on this node?')) attempt(() => call('DELETE', '/router'));
   };
+  $('calibrate').onclick = () => attempt(() => call('POST', '/calibration', { examples: parseExamples() }));
+  $('calibrate-stop').onclick = () => attempt(() => call('DELETE', '/calibration'));
   $('stop').onclick = () => attempt(() => call('DELETE', '/training'));
 
   for (const [rank, title] of [...TIERS].reverse()) $('add-rank').append(el('option', { value: rank, textContent: title }));

@@ -9,9 +9,11 @@
 //! an answer.
 
 use crate::auto_outcome::rejects;
-use crate::council_state::{decision_id, write_private};
+use crate::council_state::{decision_id, read_bounded, write_private};
 use darm_core::{DarmError, Hash32, Result};
 use darm_cortex::chain::{ChainLink, SegmentChain};
+use darm_council::evidence::{Skills, Trial};
+use darm_council::roster;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -99,6 +101,8 @@ pub struct RouterState {
     last_ms: u64,
     lines: usize,
     path: Option<PathBuf>,
+    /// What each model has proven, from answers with a known truth.
+    pub skills: Skills,
     pub counters: RouterCounters,
 }
 
@@ -137,6 +141,10 @@ pub fn query_key(namespace: &str, request: &serde_json::Value) -> Hash32 {
     Hash32::digest("router-query", &bytes)
 }
 
+fn skills_path(log: &std::path::Path) -> PathBuf {
+    log.with_file_name("skills.json")
+}
+
 fn damaged() -> DarmError {
     DarmError::Rejected("router decision log is damaged".into())
 }
@@ -149,6 +157,13 @@ impl RouterState {
             path: Some(path.to_path_buf()),
             ..Self::default()
         };
+        if let Some(bytes) = read_bounded(&skills_path(path))? {
+            let skills: Skills = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+            if !skills.in_bounds() {
+                return Err(damaged());
+            }
+            state.skills = skills;
+        }
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(state),
@@ -322,6 +337,29 @@ impl RouterState {
         self.live.clear();
         self.compact()?;
         Ok(held)
+    }
+
+    /// Score models on answers of known truth. With `replace`, a model in
+    /// `trials` starts over. Returns how many trials were taken.
+    pub fn calibrate(&mut self, trials: &[Trial], replace: bool) -> usize {
+        if replace {
+            for trial in trials {
+                self.skills.forget(&roster::family(&trial.model));
+            }
+        }
+        let taken = trials
+            .iter()
+            .filter(|t| self.skills.record(&roster::family(&t.model), t))
+            .count();
+        if let Some(path) = &self.path {
+            let written = serde_json::to_vec(&self.skills)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| write_private(&skills_path(path), &bytes));
+            if let Err(error) = written {
+                tracing::warn!(%error, "darm router could not save model scores");
+            }
+        }
+        taken
     }
 
     pub fn len(&self) -> usize {

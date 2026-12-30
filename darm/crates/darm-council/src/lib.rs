@@ -9,6 +9,7 @@
 //! - [`ballot`]: the review prompt and a strict ballot parser.
 //! - [`children`]: the manifest of child models nested inside `darm`.
 //! - [`router`]: whether a query needs a council at all.
+//! - [`evidence`]: what each model has proven, so weak judges add up.
 //! - [`ternary`]: a layer of ternary-weight units that learns when to
 //!   escalate and which members to seat.
 //! - [`learning`]: what persists between turns, and how outcomes correct it.
@@ -20,6 +21,7 @@
 pub mod ballot;
 pub mod children;
 pub mod deliberation;
+pub mod evidence;
 pub mod learning;
 pub mod roster;
 pub mod router;

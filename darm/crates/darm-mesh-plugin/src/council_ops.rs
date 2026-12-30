@@ -3,6 +3,7 @@
 use crate::SharedNode;
 use darm_core::Hash32;
 use darm_core::time::now_ms;
+use darm_council::evidence::Trial;
 use mesh_llm_plugin::{
     ManifestEntry, OperationRouter, PluginError, json_schema_operation, operation,
 };
@@ -10,6 +11,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CalibrateArgs {
+    /// `{model, kind, correct, approved?}` objects.
+    pub trials: Vec<Value>,
+    /// Start these models over instead of adding to their records.
+    #[serde(default)]
+    pub replace: bool,
+}
 
 #[derive(Debug, Deserialize, JsonSchema, Default)]
 pub struct CouncilStatusArgs {}
@@ -22,6 +32,10 @@ pub struct CouncilFeedbackArgs {
     pub helped: bool,
 }
 
+const CALIBRATE_DESC: &str =
+    "Score models on answers of known truth, which weighs their votes as router verifiers";
+/// Trials in one call.
+const MAX_TRIALS: usize = 4_000;
 const FORGET_DESC: &str = "Make the decision router forget every stored answer";
 const STATUS_DESC: &str = "Council settings, counters and learned member weights";
 const FEEDBACK_DESC: &str =
@@ -31,6 +45,7 @@ pub fn manifest_entries() -> Vec<ManifestEntry> {
     vec![
         operation::<CouncilStatusArgs>("darm_council_status", STATUS_DESC).into(),
         operation::<CouncilStatusArgs>("darm_router_forget", FORGET_DESC).into(),
+        operation::<CalibrateArgs>("darm_router_calibrate", CALIBRATE_DESC).into(),
         operation::<CouncilFeedbackArgs>("darm_council_feedback", FEEDBACK_DESC).into(),
     ]
 }
@@ -67,6 +82,8 @@ fn status(node: &SharedNode) -> Value {
             "ttl_hours": settings.router_ttl_ms / 3_600_000,
             "min_verifiers": settings.router_checks.min_verifiers,
             "verifier": if settings.router_checks.upper_only { "upper" } else { "middle" },
+            "confidence": settings.router_checks.confidence,
+            "skills": node.router.skills,
             "remembered": node.router.len(),
             "counters": node.router.counters,
         },
@@ -74,6 +91,23 @@ fn status(node: &SharedNode) -> Value {
 }
 
 pub fn register(router: &mut OperationRouter, node: &SharedNode) {
+    let n = Arc::clone(node);
+    router.add_json(
+        json_schema_operation::<CalibrateArgs>("darm_router_calibrate", CALIBRATE_DESC),
+        move |args: CalibrateArgs, _context| {
+            let n = Arc::clone(&n);
+            Box::pin(async move {
+                if args.trials.len() > MAX_TRIALS {
+                    return Err(PluginError::invalid_params("too many trials"));
+                }
+                let trials = serde_json::from_value::<Vec<Trial>>(Value::Array(args.trials))
+                    .map_err(|e| PluginError::invalid_params(e.to_string()))?;
+                let mut node = n.lock().expect("darm node lock");
+                let taken = node.router.calibrate(&trials, args.replace);
+                Ok(json!({"taken": taken}))
+            })
+        },
+    );
     let n = Arc::clone(node);
     router.add_json(
         json_schema_operation::<CouncilStatusArgs>("darm_router_forget", FORGET_DESC),

@@ -107,6 +107,8 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
   model from the answer's author and from the other verifiers. A majority, and
   at least `DARM_ROUTER_MIN_VERIFIERS` of them, must reply exactly `YES`.
   Without enough qualified verifiers there is no shortcut.
+- **Scored panels** replace that rule once models have been calibrated (see
+  below): up to five models of any size vote, weighed by evidence.
 - **The same model** is the same file (child models), or the same name once
   publisher, format and quantization are removed, on whatever node. So a
   replica never verifies or peer-ranks its own model's answer. A renamed or
@@ -124,7 +126,7 @@ Responses carry `x-darm-router`: `path=recall|solo;verified=true;calls=…`, or
 beyond the council's own and `settled` says the council reached a clear
 decision.
 `{"darm": {"router": false}}` asks for a fresh council. Turns that expand
-`darm.ctx` references are never stored. The studio sets all four `DARM_ROUTER*`
+`darm.ctx` references are never stored. The studio sets all five `DARM_ROUTER*`
 values in `children.json`, shows what the router has done and can make it
 forget everything (`darm_router_forget`). Its training always bypasses the
 router.
@@ -140,6 +142,37 @@ In a live run with those three models (Qwen2.5-0.5B as the only verifier),
 `17 + 25` was answered alone and checked in 4 seconds, then recognized and
 revalidated in 1 second. A question whose stored answer Qwen had written went
 back to the council. This shows the paths work, not that the checks are sound.
+
+## Combining weak judges
+
+One small model is a poor judge. Several that are weak in *different* ways can
+do better, if each vote counts for what that model has proven. The design
+follows how nervous systems decide:
+
+| Nervous system | Here |
+| --- | --- |
+| excitatory and inhibitory inputs sum to a threshold | a yes adds evidence, a no subtracts it, until the odds reach `DARM_ROUTER_CONFIDENCE` |
+| a reflex arc hands over to the cortex | the smallest tier is asked first, larger ones only while the evidence is inconclusive |
+| synapses strengthen with experience and fade | each model's record, per kind of question (math, code, general), halved when it grows old |
+| no single neuron fires a decision | one tiny model can never approve alone; no vote outweighs 8 to 1 |
+
+**Calibration** (studio, Train tab): every model answers each question and
+judges every other model's answer; your expected answers say which were right.
+A model's vote counts once it has judged at least four right and four wrong
+answers. One that says yes to everything weighs nothing and is not asked. The
+same records pick who answers a simple question alone. With eight or more
+questions, every fourth is held back and the studio shows what the combined
+panel and each model alone approved on them.
+
+Limits:
+
+- The sum assumes votes are independent. Models trained on similar data share
+  mistakes, so treat the threshold as a working rule, not a probability.
+- A combination cannot know what none of its members can tell apart.
+- Whoever writes the calibration answers decides whom the router believes.
+  Scores are changed only by `darm_router_calibrate`, never by chat requests,
+  and are kept in an owner-only `skills.json`.
+- Small calibration sets give rough scores. Recalibrate after changing a model.
 
 ## The new layer: a ternary gate
 
@@ -187,6 +220,7 @@ votes.
 | `DARM_ROUTER` | `off` | `on` puts the decision router in front of the council |
 | `DARM_ROUTER_TTL_HOURS` | 168 | how long a decision is recognized, 1-720 |
 | `DARM_ROUTER_MIN_VERIFIERS` | 1 | different models that must approve, 1-3 |
+| `DARM_ROUTER_CONFIDENCE` | 4 | odds a scored panel's evidence must reach, 2-100 |
 | `DARM_ROUTER_VERIFIER` | `middle` | `middle`: middle and upper tiers verify; `upper`: upper only |
 | `DARM_COUNCIL_REFLEX` | `bitnet,1.58` | model-id patterns for the reflex rank |
 

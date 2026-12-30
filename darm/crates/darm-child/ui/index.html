@@ -50,6 +50,7 @@
       <p>Repeat questions have their stored answer checked instead of convening the council again. A model never checks its own answer, on any machine.</p>
       <div id="router"></div>
       <p class="hint" id="router-need"></p>
+      <p class="hint">After calibration (Train tab), models of any size may verify, each weighed by what it proved.</p>
       <p class="hint">Small models approve wrong answers. Let only models you trust to judge sit in the middle and upper tiers.</p>
       <p id="router-state"></p>
       <button id="forget" type="button">Forget stored answers</button>
@@ -74,6 +75,10 @@
       <label>Rounds <input id="rounds" type="number" min="1" max="10" value="2"></label>
       <button id="start" class="main">Start training</button>
       <button id="stop">Stop</button>
+      <h2>Calibrate the verifiers</h2>
+      <p class="hint">Every model answers these questions and judges the others&#39; answers. The router then weighs each model&#39;s yes and no by what it proved, per kind of question, so several weak judges can add up. Use answers you are sure of: whoever chooses them chooses whom the router believes.</p>
+      <button id="calibrate">Calibrate</button>
+      <button id="calibrate-stop">Stop</button>
       <p class="hint">Training teaches the council which model to trust on which question, and when to ask the upper tier. It does not change the models' own weights. From 8 questions up, every fourth is only used to measure.</p>
     </section>
     <section>
@@ -83,6 +88,10 @@
       <div id="trust"></div>
     </section>
   </div>
+  <section id="calibration" hidden>
+    <h2 id="calibration-title"></h2>
+    <div id="calibration-out"></div>
+  </section>
   <section>
     <h2>Latest answers</h2>
     <ol id="recent"></ol>

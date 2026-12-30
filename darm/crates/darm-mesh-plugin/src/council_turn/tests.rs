@@ -4,6 +4,7 @@ use super::*;
 use crate::chat::handle_with;
 use crate::config::DarmConfig;
 use darm_core::NodeIdentity;
+use darm_council::evidence::Trial;
 use mesh_llm_plugin::VirtualModelInvocation;
 use std::sync::Mutex as StdMutex;
 
@@ -299,4 +300,31 @@ async fn a_refused_check_goes_to_the_council() {
     assert!(calls.len() > 3, "then the full council: {calls:?}");
     let status = node.lock().unwrap().router.counters;
     assert_eq!((status.recalled, status.refused), (0, 1));
+}
+
+#[tokio::test]
+async fn scored_models_are_asked_a_tier_at_a_time() {
+    let node = routed_node();
+    let trials: Vec<Trial> = ["judge", "bitnet-a", "bitnet-b"]
+        .iter()
+        .flat_map(|model| {
+            (0..12).map(move |i| Trial {
+                model: (*model).into(),
+                kind: "general".into(),
+                correct: i < 6,
+                approved: Some(i < 6),
+            })
+        })
+        .collect();
+    node.lock().unwrap().router.calibrate(&trials, true);
+    let (first, calls) = routed(&node, "YES", "team").await;
+    assert!(
+        header(&first, "x-darm-router")
+            .unwrap()
+            .starts_with("path=solo;verified=true"),
+        "{:?}",
+        header(&first, "x-darm-router")
+    );
+    // The only other tiny model is not enough alone, so the large one follows.
+    assert_eq!(calls[1..], ["check bitnet-a", "check judge"]);
 }

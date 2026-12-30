@@ -8,6 +8,7 @@
 //! those are fixed on the command line, and models are picked from one
 //! directory.
 
+use crate::calibration;
 use crate::library::{Converter, Library, Source, write_atomic};
 use crate::node_api::Node;
 use crate::training::{self, Example, Progress, Shared, State as Training};
@@ -19,6 +20,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use darm_council::children::{Child, Placement, Startup};
 use darm_council::roster::Rank;
+use darm_council::router::Checks;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -58,6 +60,8 @@ struct Inner {
     server: Mutex<Option<tokio::process::Child>>,
     progress: Shared,
     trainer: Mutex<Option<JoinHandle<()>>>,
+    calibration: calibration::Shared,
+    examiner: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 type App = Arc<Inner>;
@@ -144,6 +148,8 @@ impl Studio {
             server: Mutex::new(None),
             progress: Shared::default(),
             trainer: Mutex::new(None),
+            calibration: calibration::Shared::default(),
+            examiner: Mutex::new(None),
         })))
     }
 
@@ -159,6 +165,10 @@ impl Studio {
             .route("/children/{name}", delete(remove_child))
             .route("/serving", post(set_serving))
             .route("/router", delete(forget_router))
+            .route(
+                "/calibration",
+                post(start_calibration).delete(stop_calibration),
+            )
             .route("/examples", get(examples))
             .route("/training", post(start_training).delete(stop_training))
             .layer(axum::middleware::from_fn_with_state(
@@ -296,6 +306,7 @@ async fn state(State(inner): State<App>) -> Reply {
         "serving": serving(&inner),
         "job": *locked(&inner.job),
         "training": *locked(&inner.progress),
+        "calibration": *locked(&inner.calibration),
     })))
 }
 
@@ -390,6 +401,76 @@ async fn forget_router(State(inner): State<App>) -> Reply {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exam {
+    examples: Vec<Example>,
+}
+
+/// Whether training or calibration is using the models.
+fn examining(inner: &Inner) -> bool {
+    let busy = |task: &Mutex<Option<tokio::task::JoinHandle<()>>>| {
+        locked(task).as_ref().is_some_and(|t| !t.is_finished())
+    };
+    busy(&inner.trainer) || busy(&inner.examiner)
+}
+
+async fn start_calibration(State(inner): State<App>, Json(exam): Json<Exam>) -> Reply {
+    training::check(&exam.examples).map_err(refuse)?;
+    let count = exam.examples.len();
+    if !(1..=calibration::MAX_EXAMPLES).contains(&count) {
+        return Err(refuse("calibration needs 1 to 100 examples"));
+    }
+    let node = inner.settings.node.clone();
+    let mut models = node.models().await.unwrap_or_default();
+    models.truncate(calibration::MAX_MODELS);
+    if models.len() < 2 {
+        return Err(refuse("calibration needs a node with two or more models"));
+    }
+    let fabric = Library::open(&inner.settings.dir)
+        .map_err(refuse)?
+        .manifest
+        .clone();
+    // Unplaced models count as tiny here: the cautious assumption.
+    let ranks = {
+        let fabric = fabric.clone();
+        move |model: &str| fabric.place(model).map_or(Rank::Reflex, |(rank, _)| rank)
+    };
+    let mut checks = Checks::default();
+    let saved = &fabric.council;
+    checks.confidence = saved.router_confidence.unwrap_or(checks.confidence);
+    checks.min_verifiers = saved
+        .router_min_verifiers
+        .map_or(checks.min_verifiers, |n| n as usize);
+    checks.upper_only = saved.router_verifier.as_deref() == Some("upper");
+    if examining(&inner) {
+        return Err(busy("training or calibration is already running"));
+    }
+    *locked(&inner.calibration) = calibration::Progress {
+        state: calibration::State::Running,
+        total: count,
+        ..calibration::Progress::default()
+    };
+    *locked(&inner.examiner) = Some(tokio::spawn(calibration::run(
+        node,
+        models,
+        (ranks, checks),
+        exam.examples,
+        Arc::clone(&inner.calibration),
+    )));
+    Ok(Json(json!({"started": true})))
+}
+
+async fn stop_calibration(State(inner): State<App>) -> Reply {
+    if let Some(task) = locked(&inner.examiner).take()
+        && !task.is_finished()
+    {
+        task.abort();
+        calibration::finish(&inner.calibration, calibration::State::Stopped, "");
+    }
+    Ok(Json(json!({"stopped": true})))
+}
+
+#[derive(Deserialize)]
 struct Serving {
     run: bool,
 }
@@ -465,10 +546,10 @@ async fn start_training(State(inner): State<App>, Json(lesson): Json<Lesson>) ->
     }
     let bytes = serde_json::to_vec_pretty(&lesson.examples).map_err(|e| refuse(e.to_string()))?;
     write_atomic(&examples_path(&inner), &bytes).map_err(refuse)?;
-    let mut trainer = locked(&inner.trainer);
-    if trainer.as_ref().is_some_and(|t| !t.is_finished()) {
-        return Err(busy("training is already running"));
+    if examining(&inner) {
+        return Err(busy("training or calibration is already running"));
     }
+    let mut trainer = locked(&inner.trainer);
     *locked(&inner.progress) = Progress {
         state: Training::Running,
         planned_rounds: lesson.rounds,

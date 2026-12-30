@@ -68,6 +68,8 @@ pub struct Startup {
     pub router_ttl_hours: Option<u32>,
     /// Different models that must approve an answer, 1 to 3.
     pub router_min_verifiers: Option<u32>,
+    /// Odds the verifiers' evidence must reach, 2 to 100.
+    pub router_confidence: Option<u32>,
     /// `middle` (middle and upper tiers may verify) or `upper`.
     pub router_verifier: Option<String>,
 }
@@ -196,6 +198,12 @@ impl Manifest {
             .is_some_and(|n| !(1..=3).contains(&n))
         {
             return Err("router verifiers must be 1 to 3".into());
+        }
+        if council
+            .router_confidence
+            .is_some_and(|n| !(2..=100).contains(&n))
+        {
+            return Err("router confidence must be 2 to 100".into());
         }
         if !matches!(
             council.router_verifier.as_deref(),

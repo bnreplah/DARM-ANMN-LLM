@@ -110,7 +110,7 @@ pub fn is_right(answer: &str, accept: &[String]) -> bool {
     })
 }
 
-fn is_held_out(index: usize, total: usize) -> bool {
+pub(crate) fn is_held_out(index: usize, total: usize) -> bool {
     total >= HOLD_OUT_FROM && index % 4 == 3
 }
 

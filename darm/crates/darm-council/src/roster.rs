@@ -49,6 +49,11 @@ pub struct Member {
 }
 
 impl Member {
+    /// The model this is, without publisher, format or quantization.
+    pub fn family(&self) -> String {
+        family(&self.model)
+    }
+
     /// Whether two members are the same model, wherever each one runs and
     /// however it is quantized. A model must never check its own answer, so
     /// this errs toward "same": equal files, or equal names once the
@@ -114,7 +119,7 @@ fn seat(mut pool: Vec<Member>, limit: usize) -> Vec<Member> {
 }
 
 /// `org/Name-GGUF:Q4_K_M` and `name-q8_0.gguf` are both `name`.
-fn family(model: &str) -> String {
+pub fn family(model: &str) -> String {
     let lower = model.to_ascii_lowercase();
     let mut name = lower.rsplit('/').next().unwrap_or_default();
     loop {

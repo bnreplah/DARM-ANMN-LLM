@@ -71,7 +71,7 @@ pub fn decision_id(namespace: &str, answer: &str) -> Hash32 {
     Hash32::digest("council-decision", &bytes)
 }
 
-fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

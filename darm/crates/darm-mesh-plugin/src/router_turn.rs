@@ -9,9 +9,10 @@ use crate::router_state::{Decision, Via};
 use darm_core::Hash32;
 use darm_core::time::now_ms;
 use darm_council::deliberation::{Call, Prompt};
+use darm_council::evidence::{self, Skills};
 use darm_council::learning::Trace;
 use darm_council::roster::{Member, Plan, Rank};
-use darm_council::router::{self, Route};
+use darm_council::router::{self, Judgement, Panel, Route};
 use darm_council::ternary::Trits;
 use darm_swarm::RouteKey;
 use mesh_llm_plugin::{HostInferenceRequest, HostInferenceResponse};
@@ -32,11 +33,11 @@ fn header(path: &str, verified: bool, calls: usize) -> String {
     format!("path={path};verified={verified};calls={calls}")
 }
 
-/// Ask `verifiers` whether `answer` holds.
+/// Ask the panel whether `answer` holds, a stage at a time.
 async fn check<F, Fut>(
     turn: &Turn<'_>,
     answer: &str,
-    verifiers: &[Member],
+    (panel, skills): (&Panel, &Skills),
     node: &SharedNode,
     deadline: Instant,
     spent: &mut Spent,
@@ -49,25 +50,37 @@ where
     let seed = lock(node).council.seed(turn.topic);
     let nonce: String = seed[..6].iter().map(|b| format!("{b:02x}")).collect();
     let question = council_turn::question_text(turn.request);
-    let calls: Vec<Call> = verifiers
-        .iter()
-        .map(|member| Call {
-            member: member.clone(),
-            prompt: Prompt::Review {
-                system: router::VERIFY_SYSTEM.to_string(),
-                user: router::verify_prompt(&question, &nonce, answer),
-                max_tokens: router::VERDICT_TOKENS,
-            },
-        })
-        .collect();
-    let batch = council_turn::ask_all(turn.request, &calls, node, deadline, infer).await;
-    let replies: Vec<Option<String>> = batch
-        .iter()
-        .map(|r| r.as_ref().and_then(|r| assistant_text(&r.body)))
-        .collect();
-    spent.responses.extend(batch);
-    let checks = lock(node).config.council.router_checks;
-    router::passes(&replies, checks)
+    let user = router::verify_prompt(&question, &nonce, answer);
+    let knows = Judgement {
+        checks: lock(node).config.council.router_checks,
+        skills,
+        kind: evidence::kind(turn.topic),
+    };
+    let mut asked: Vec<(Member, Option<bool>)> = Vec::new();
+    let mut stages = panel.stages().into_iter().peekable();
+    while let Some(stage) = stages.next() {
+        let calls: Vec<Call> = stage
+            .iter()
+            .map(|member| Call {
+                member: member.clone(),
+                prompt: Prompt::Review {
+                    system: router::VERIFY_SYSTEM.to_string(),
+                    user: user.clone(),
+                    max_tokens: router::VERDICT_TOKENS,
+                },
+            })
+            .collect();
+        let batch = council_turn::ask_all(turn.request, &calls, node, deadline, infer).await;
+        for (member, response) in stage.into_iter().zip(batch) {
+            let reply = response.as_ref().and_then(|r| assistant_text(&r.body));
+            asked.push((member, reply.as_deref().and_then(router::verdict)));
+            spent.responses.push(response);
+        }
+        if let Some(passed) = knows.settle(panel, &asked, stages.peek().is_none()) {
+            return passed;
+        }
+    }
+    false
 }
 
 /// Hold the decision for feedback, as council decisions are.
@@ -148,7 +161,7 @@ fn cut_short(body: &Value) -> bool {
 async fn alone<F, Fut>(
     turn: &Turn<'_>,
     key: Hash32,
-    (author, verifiers): (Member, &[Member]),
+    (author, panel, skills): (Member, &Panel, &Skills),
     node: &SharedNode,
     deadline: Instant,
     spent: &mut Spent,
@@ -168,7 +181,7 @@ where
     spent.responses.push(response.clone());
     let (mut response, answer) = (response?, answer?);
     let passed = !cut_short(&response.body)
-        && check(turn, &answer, verifiers, node, deadline, spent, infer).await;
+        && check(turn, &answer, (panel, skills), node, deadline, spent, infer).await;
     let input = Trits::from_text(turn.topic);
     let mut node = lock(node);
     node.council.learned.escalation_taught(&input, !passed);
@@ -187,7 +200,7 @@ where
             author: author.key(),
             author_digest: author.digest.clone(),
             path: Via::Solo,
-            verified_by: verifiers.iter().map(Member::key).collect(),
+            verified_by: panel.members.iter().map(Member::key).collect(),
             calls,
             levels: 1,
             escalated: false,
@@ -295,37 +308,44 @@ where
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
     let deadline = Instant::now() + council_turn::SHORTCUT_BUDGET;
-    let (stored, route) = {
+    let (stored, route, skills) = {
         let node = lock(node);
-        let ttl = node.config.council.router_ttl_ms;
-        let checks = node.config.council.router_checks;
-        let stored = node.router.lookup(&key, ttl, now_ms()).cloned();
+        let settings = &node.config.council;
+        let knows = Judgement {
+            checks: settings.router_checks,
+            skills: &node.router.skills,
+            kind: evidence::kind(turn.topic),
+        };
+        let stored = node
+            .router
+            .lookup(&key, settings.router_ttl_ms, now_ms())
+            .cloned();
         let route = match &stored {
-            Some(decision) => router::recognized(&plan, &author_of(decision), checks),
+            Some(decision) => router::recognized(&plan, &author_of(decision), knows),
             None => {
                 let input = Trits::from_text(turn.topic);
                 let doubted = node.council.learned.wants_escalation(&input);
-                router::judge(&plan, turn.topic, doubted, checks)
+                router::judge(&plan, turn.topic, doubted, knows)
             }
         };
-        (stored, route)
+        (stored, route, node.router.skills.clone())
     };
     let mut spent = Spent::default();
     match (route, stored) {
-        (Route::Recall { verifiers }, Some(stored)) => {
-            let answer = &stored.answer;
-            if check(&turn, answer, &verifiers, node, deadline, &mut spent, infer).await {
+        (Route::Recall { panel }, Some(stored)) => {
+            let (answer, judges) = (&stored.answer, (&panel, &skills));
+            if check(&turn, answer, judges, node, deadline, &mut spent, infer).await {
                 return Some(replay(&turn, &stored, &spent, node));
             }
             let mut node = lock(node);
             node.router.counters.refused += 1;
             node.router.revoke(key, now_ms());
         }
-        (Route::Solo { author, verifiers }, _) => {
+        (Route::Solo { author, panel }, _) => {
             let kept = alone(
                 &turn,
                 key,
-                (author, &verifiers),
+                (author, &panel, &skills),
                 node,
                 deadline,
                 &mut spent,

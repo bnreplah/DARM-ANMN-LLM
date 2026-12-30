@@ -126,6 +126,13 @@ fn router_settings(
             1..=MAX_VERIFIERS,
         )?,
         upper_only,
+        confidence: u32::try_from(number(
+            get,
+            "DARM_ROUTER_CONFIDENCE",
+            or(start.router_confidence, 4),
+            2..=100,
+        )?)
+        .unwrap_or(100),
     };
     Ok((on, ttl as u64 * HOUR_MS, checks))
 }

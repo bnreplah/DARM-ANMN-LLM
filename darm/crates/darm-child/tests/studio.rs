@@ -137,3 +137,13 @@ async fn router_settings_are_saved_within_their_bounds() {
     let (status, _) = studio.api(Method::DELETE, "/router", Value::Null).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn calibration_needs_examples_and_models_to_compare() {
+    let studio = start().await;
+    let example = json!({"prompt": "2+2?", "accept": ["4"]});
+    for body in [json!({"examples": []}), json!({"examples": [example]})] {
+        let (status, _) = studio.api(Method::POST, "/calibration", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
