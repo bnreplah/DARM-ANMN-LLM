@@ -327,6 +327,10 @@ impl Library {
             // are paged out, turns time out, and the kernel kills servers.
             // Council prompts are short, and the router has its own memory.
             .args(["--cache-ram", "0", "--ctx-checkpoints", "0"])
+            // A model can only be stopped between batches. The default of 2048
+            // tokens takes a large model without a GPU over a minute, long
+            // after the council gave up on it.
+            .args(["-b", "128", "-ub", "128"])
             .arg("--models-preset")
             .arg(&preset);
         Ok(command)

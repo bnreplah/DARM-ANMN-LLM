@@ -278,6 +278,11 @@ sums every call, and `darm_council_status` shows the learned weights.
 - Training scores answers by looking for the expected words, so a rambling
   answer that contains them counts as right.
 - bitnet.cpp's llama-server has no authentication: keep it on loopback.
+- A call the council gives up on stops the model within a few seconds. For
+  that, `darm-child` stands in front of llama-server, whose own router lets
+  abandoned answers run to the end, and prompts are read 128 tokens at a time,
+  because a model can only be stopped in between. A client that closes its
+  connection without a reset is not taken for lost until the answer is sent.
 - Children are served without llama-server's prompt cache, which by default may
   grow to 8 GiB per model. Six children need about 13 GB in all, of which 6 GB
   is model files the system can page out. Give a server you start yourself
