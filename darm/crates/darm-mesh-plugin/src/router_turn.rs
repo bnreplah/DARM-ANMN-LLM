@@ -291,7 +291,7 @@ async fn alone<F, Fut>(
     node: &SharedNode,
     spent: &mut Spent,
     infer: &mut F,
-) -> Result<Routed, Option<Draft>>
+) -> Result<Routed, Option<Box<Draft>>>
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
@@ -325,11 +325,11 @@ where
         .learn(namespace, topic, &author.family(), passed, now_ms());
     if !passed {
         node.router.counters.refused += 1;
-        return Err(Some(Draft {
+        return Err(Some(Box::new(Draft {
             author,
             answer,
             response,
-        }));
+        })));
     }
     let calls = spent.responses.len();
     let path = if via == Via::Direct {
@@ -425,7 +425,7 @@ const MIN_COUNCIL_TIME: Duration = Duration::from_secs(30);
 struct Handover<'a> {
     spent: Spent,
     /// The upper tier's answer, which its verifiers did not approve.
-    draft: Option<Draft>,
+    draft: Option<Box<Draft>>,
     skills: &'a Skills,
     started: Instant,
 }
@@ -455,7 +455,7 @@ where
     if left < MIN_COUNCIL_TIME
         && let Some(draft) = draft.take()
     {
-        return Some(unapproved(&turn, draft, None, &spent.responses, node));
+        return Some(unapproved(&turn, *draft, None, &spent.responses, node));
     }
     let (namespace, question) = (turn.namespace.to_string(), turn.topic.to_string());
     let request = turn.request;
@@ -467,7 +467,7 @@ where
         namespace: &namespace,
     };
     let Some(mut routed) = decided else {
-        return draft.map(|draft| unapproved(&turn, draft, None, &spent.responses, node));
+        return draft.map(|draft| unapproved(&turn, *draft, None, &spent.responses, node));
     };
     if routed.settled.is_none()
         && let Some(draft) = draft
@@ -478,7 +478,7 @@ where
             lock(node).router.counters.council += 1;
             let mut all = spent.responses;
             all.push(Some(routed.response));
-            return Some(unapproved(&turn, draft, routed.council, &all, node));
+            return Some(unapproved(&turn, *draft, routed.council, &all, node));
         }
     }
     let extra = spent.responses.len();
