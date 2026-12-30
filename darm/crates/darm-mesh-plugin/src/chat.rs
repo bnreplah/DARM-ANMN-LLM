@@ -803,7 +803,9 @@ where
         };
         deliberated = match key {
             Some(key) => router_turn::run(turn, key, plan, &node, &mut infer).await,
-            None => council_turn::run(turn, plan, &node, &mut infer).await,
+            None => {
+                council_turn::run(turn, plan, &node, council_turn::COUNCIL_BUDGET, &mut infer).await
+            }
         };
     }
     // A council that produced nothing falls back to a single route.

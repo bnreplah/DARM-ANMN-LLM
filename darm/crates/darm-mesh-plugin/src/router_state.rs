@@ -33,6 +33,7 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Via {
     Solo,
+    Direct,
     Council,
     Recall,
 }
@@ -99,8 +100,10 @@ pub struct RouterCounters {
     pub exact: u64,
     pub recalled: u64,
     pub solo: u64,
+    /// Answered by the upper tier's best model and checked.
+    pub direct: u64,
     pub council: u64,
-    /// Stored or solo answers the verifiers turned down.
+    /// Stored, solo or direct answers the verifiers turned down.
     pub refused: u64,
 }
 

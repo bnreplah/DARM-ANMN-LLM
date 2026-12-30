@@ -6,7 +6,11 @@
 //!      │                                  └────────────────── fail ─┐
 //!      no ── judged simple? ── yes ── one member answers, verifiers check ── pass ── done
 //!                    │                              └─────────────── fail ─┤
-//!                    no ───────────────────────────────────────────────── council
+//!                    no ───────────────────────────────────────────────────┤
+//!                                                                          ▼
+//!                       the upper tier's best model answers, all verifiers check at once
+//!                                  │                                       │
+//!                                 pass ── done                      fail ── council
 //! ```
 //!
 //! Before any of this, [`crate::exact`] answers what a program can. No answer
@@ -94,6 +98,9 @@ pub enum Route {
     Recall { panel: Panel },
     /// Judged simple: one member answers, others check it.
     Solo { author: Member, panel: Panel },
+    /// Too hard for one small member: the upper tier's best model answers,
+    /// others check it.
+    Direct { author: Member, panel: Panel },
     /// Deliberate in full.
     Council,
 }
@@ -278,14 +285,35 @@ pub fn judge(
             )
         })
     };
-    let solo = author.or_else(guess).and_then(|author| {
+    // The upper tier needs the time that `Direct` allows, however it was chosen.
+    let small = author.or_else(guess).filter(|m| !plan.upper.contains(m));
+    let solo = small.and_then(|author| {
         let panel = knows.panel(plan, author, author.rank)?;
         Some(Route::Solo {
             author: author.clone(),
             panel,
         })
     });
-    solo.unwrap_or(Route::Council)
+    solo.unwrap_or_else(|| direct(plan, knows))
+}
+
+/// The upper tier's best model at this kind of question, checked by models of
+/// any tier; the council if nobody could check it.
+pub fn direct(plan: &Plan, knows: Judgement<'_>) -> Route {
+    let best = plan.upper.iter().max_by_key(|m| {
+        (
+            knows.skills.accuracy_milli(&m.family(), knows.kind),
+            m.standing,
+        )
+    });
+    let checked = best.and_then(|author| {
+        let panel = knows.panel(plan, author, Rank::Deliberative)?;
+        Some(Route::Direct {
+            author: author.clone(),
+            panel,
+        })
+    });
+    checked.unwrap_or(Route::Council)
 }
 
 /// A query seen before, whose stored answer `author` wrote.

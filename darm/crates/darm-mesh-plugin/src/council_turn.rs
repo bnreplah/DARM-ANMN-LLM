@@ -30,7 +30,15 @@ use std::time::{Duration, Instant};
 type SharedNode = Arc<Mutex<DarmNode>>;
 
 /// Time for the whole deliberation.
-const COUNCIL_BUDGET: Duration = Duration::from_secs(120);
+pub(crate) const COUNCIL_BUDGET: Duration = Duration::from_secs(120);
+/// Time for a whole routed turn. A council called after shortcuts gets what
+/// they left of it.
+pub(crate) const TURN_BUDGET: Duration = Duration::from_secs(180);
+/// Time for the upper tier's best model to answer directly: large models are
+/// slow, and nothing else runs meanwhile.
+pub(crate) const DIRECT_ANSWER: Duration = Duration::from_secs(80);
+/// Time for the others to check a direct answer.
+pub(crate) const DIRECT_CHECK: Duration = Duration::from_secs(40);
 /// Time for the router's shortcut before it hands over to the council.
 pub(crate) const SHORTCUT_BUDGET: Duration = Duration::from_secs(40);
 /// Calls in flight at once.
@@ -210,29 +218,45 @@ where
             responses.extend(batch.iter().map(|_| None));
             continue;
         }
-        let limit = call_time(remaining);
-        let asked: Vec<_> = batch
-            .iter()
-            .map(|call| {
-                let member = &call.member;
-                let attempt = HostInferenceRequest {
-                    model_id: member.model.clone(),
-                    target_node_id: (!member.node.is_empty()).then(|| member.node.clone()),
-                    request: body(request, &call.prompt),
-                    timeout_ms: Some(limit.as_millis().min(u128::from(u64::MAX)) as u64),
-                };
-                ask(infer(attempt), limit)
-            })
-            .collect();
-        for (call, (response, latency_ms)) in batch.iter().zip(join_all(asked).await) {
-            let ok = response.as_ref().is_some_and(succeeded);
-            let route = RouteKey {
-                node: call.member.node.clone(),
-                model: call.member.model.clone(),
+        responses.extend(ask_together(request, batch, node, call_time(remaining), infer).await);
+    }
+    responses
+}
+
+/// Make these calls at once, each with this much time.
+pub(crate) async fn ask_together<F, Fut>(
+    request: &Value,
+    calls: &[Call],
+    node: &SharedNode,
+    limit: Duration,
+    infer: &mut F,
+) -> Vec<Option<HostInferenceResponse>>
+where
+    F: FnMut(HostInferenceRequest) -> Fut,
+    Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
+{
+    let asked: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            let member = &call.member;
+            let attempt = HostInferenceRequest {
+                model_id: member.model.clone(),
+                target_node_id: (!member.node.is_empty()).then(|| member.node.clone()),
+                request: body(request, &call.prompt),
+                timeout_ms: Some(limit.as_millis().min(u128::from(u64::MAX)) as u64),
             };
-            lock(node).record_outcome(&route, ok, latency_ms, now_ms());
-            responses.push(response.filter(succeeded));
-        }
+            ask(infer(attempt), limit)
+        })
+        .collect();
+    let mut responses = Vec::with_capacity(calls.len());
+    for (call, (response, latency_ms)) in calls.iter().zip(join_all(asked).await) {
+        let ok = response.as_ref().is_some_and(succeeded);
+        let route = RouteKey {
+            node: call.member.node.clone(),
+            model: call.member.model.clone(),
+        };
+        lock(node).record_outcome(&route, ok, latency_ms, now_ms());
+        responses.push(response.filter(succeeded));
     }
     responses
 }
@@ -275,13 +299,14 @@ pub(crate) async fn run<F, Fut>(
     turn: Turn<'_>,
     plan: Plan,
     node: &SharedNode,
+    budget: Duration,
     infer: &mut F,
 ) -> Option<Routed>
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
-    let deadline = Instant::now() + COUNCIL_BUDGET;
+    let deadline = Instant::now() + budget;
     let mut deliberation = {
         let mut node = lock(node);
         let params = node.config.council.params();
@@ -373,3 +398,6 @@ pub(crate) fn follow_up(node: &SharedNode, namespace: &str, previous_answer: &st
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod direct_tests;

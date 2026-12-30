@@ -21,7 +21,7 @@ use mesh_llm_plugin::{HostInferenceRequest, HostInferenceResponse};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type SharedNode = Arc<Mutex<DarmNode>>;
 
@@ -35,11 +35,21 @@ fn header(path: &str, verified: bool, calls: usize) -> String {
     format!("path={path};verified={verified};calls={calls}")
 }
 
-/// Ask the panel whether `answer` holds, a stage at a time.
+/// Who checks an answer, and what is known beforehand.
+#[derive(Clone, Copy)]
+struct Judges<'a> {
+    panel: &'a Panel,
+    skills: &'a Skills,
+    recalls: u32,
+    /// Ask everyone at once: worth it when the answer took long to write.
+    together: bool,
+}
+
+/// Ask the panel whether `answer` holds, a stage at a time unless `together`.
 async fn check<F, Fut>(
     turn: &Turn<'_>,
     answer: &str,
-    (panel, skills, recalls): (&Panel, &Skills, u32),
+    judges: Judges<'_>,
     node: &SharedNode,
     deadline: Instant,
     spent: &mut Spent,
@@ -49,6 +59,12 @@ where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
+    let Judges {
+        panel,
+        skills,
+        recalls,
+        together,
+    } = judges;
     // Arithmetic is checked by doing it.
     if let Some(value) = exact::solve(turn.topic) {
         return value.agrees(answer);
@@ -64,7 +80,12 @@ where
         recalls,
     };
     let mut asked: Vec<(Member, Option<bool>)> = Vec::new();
-    let mut stages = panel.stages().into_iter().peekable();
+    let stages = if together {
+        vec![panel.members.clone()]
+    } else {
+        panel.stages()
+    };
+    let mut stages = stages.into_iter().peekable();
     while let Some(stage) = stages.next() {
         let calls: Vec<Call> = stage
             .iter()
@@ -216,52 +237,108 @@ fn cut_short(body: &Value) -> bool {
     body.pointer("/choices/0/finish_reason") == Some(&json!("length"))
 }
 
-/// One member answers; keep it only if the verifiers agree.
-async fn alone<F, Fut>(
+/// One member answering before any council meets.
+struct Attempt<'a> {
+    author: Member,
+    panel: &'a Panel,
+    skills: &'a Skills,
+    via: Via,
+}
+
+/// An answer its verifiers did not approve.
+struct Draft {
+    author: Member,
+    answer: String,
+    response: HostInferenceResponse,
+}
+
+/// The author's call, and the time by which its check must end.
+async fn draft<F, Fut>(
     turn: &Turn<'_>,
-    key: Hash32,
-    (author, panel, skills): (Member, &Panel, &Skills),
+    attempt: &Attempt<'_>,
     node: &SharedNode,
-    deadline: Instant,
-    spent: &mut Spent,
     infer: &mut F,
-) -> Option<Routed>
+) -> (Option<HostInferenceResponse>, Instant)
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
-    let call = Call {
-        member: author.clone(),
+    let call = [Call {
+        member: attempt.author.clone(),
         prompt: Prompt::Original,
+    }];
+    let deadline = Instant::now() + council_turn::SHORTCUT_BUDGET;
+    let mut batch = if attempt.via == Via::Direct {
+        let limit = council_turn::DIRECT_ANSWER;
+        council_turn::ask_together(turn.request, &call, node, limit, infer).await
+    } else {
+        council_turn::ask_all(turn.request, &call, node, deadline, infer).await
     };
-    let mut batch = council_turn::ask_all(turn.request, &[call], node, deadline, infer).await;
-    let response = batch.pop().flatten();
+    let deadline = if attempt.via == Via::Direct {
+        Instant::now() + council_turn::DIRECT_CHECK
+    } else {
+        deadline
+    };
+    (batch.pop().flatten(), deadline)
+}
+
+/// One member answers; the answer stands only if the verifiers agree.
+/// `Err` holds what they did not approve, if the member answered at all.
+async fn alone<F, Fut>(
+    turn: &Turn<'_>,
+    key: Hash32,
+    attempt: Attempt<'_>,
+    node: &SharedNode,
+    spent: &mut Spent,
+    infer: &mut F,
+) -> Result<Routed, Option<Draft>>
+where
+    F: FnMut(HostInferenceRequest) -> Fut,
+    Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
+{
+    let (response, deadline) = draft(turn, &attempt, node, infer).await;
     let answer = response.as_ref().and_then(|r| assistant_text(&r.body));
     spent.responses.push(response.clone());
-    let (mut response, answer) = (response?, answer?);
+    let (Some(mut response), Some(answer)) = (response, answer) else {
+        return Err(None);
+    };
+    let judges = Judges {
+        panel: attempt.panel,
+        skills: attempt.skills,
+        recalls: 0,
+        together: attempt.via == Via::Direct,
+    };
     let passed = !cut_short(&response.body)
-        && check(
-            turn,
-            &answer,
-            (panel, skills, 0),
-            node,
-            deadline,
-            spent,
-            infer,
-        )
-        .await;
-    let input = Trits::from_text(turn.topic);
+        && check(turn, &answer, judges, node, deadline, spent, infer).await;
+    let Attempt {
+        author, panel, via, ..
+    } = attempt;
     let mut node = lock(node);
-    node.council.learned.escalation_taught(&input, !passed);
-    node.council.save();
+    if via == Via::Solo {
+        // The gate learns what one small member can handle.
+        let input = Trits::from_text(turn.topic);
+        node.council.learned.escalation_taught(&input, !passed);
+        node.council.save();
+    }
     let (namespace, topic) = (turn.namespace, turn.topic);
     node.router
         .learn(namespace, topic, &author.family(), passed, now_ms());
     if !passed {
-        return None;
+        node.router.counters.refused += 1;
+        return Err(Some(Draft {
+            author,
+            answer,
+            response,
+        }));
     }
     let calls = spent.responses.len();
-    node.router.counters.solo += 1;
+    let path = if via == Via::Direct {
+        node.router.counters.direct += 1;
+        "direct"
+    } else {
+        node.router.counters.solo += 1;
+        "solo"
+    };
     node.router.record(
         key,
         Decision {
@@ -270,7 +347,7 @@ where
             answer: answer.clone(),
             author: author.key(),
             author_digest: author.digest.clone(),
-            path: Via::Solo,
+            path: via,
             verified_by: panel.members.iter().map(Member::key).collect(),
             calls,
             levels: 1,
@@ -287,19 +364,49 @@ where
     ) {
         response.body["usage"] = usage;
     }
-    Some(Routed {
+    Ok(Routed {
         route: route_of(&author.key()),
         response,
         ok: true,
         council: None,
+        router: Some(format!("{};id={}", header(path, true, calls), id.to_hex())),
+        replayed: false,
+        settled: None,
+    })
+}
+
+/// The upper tier's own answer, unapproved, when no council could do better.
+/// Never remembered.
+fn unapproved(
+    turn: &Turn<'_>,
+    draft: Draft,
+    council: Option<String>,
+    spent: &[Option<HostInferenceResponse>],
+    node: &SharedNode,
+) -> Routed {
+    let Draft {
+        author,
+        answer,
+        mut response,
+    } = draft;
+    if let (Some(usage), true) = (council_turn::total_usage(spent), response.body.is_object()) {
+        response.body["usage"] = usage;
+    }
+    let id = await_outcome(&mut lock(node), turn, &answer, &author.key());
+    let calls = spent.len();
+    Routed {
+        route: route_of(&author.key()),
+        response,
+        ok: true,
+        council,
         router: Some(format!(
             "{};id={}",
-            header("solo", true, calls),
+            header("direct", false, calls),
             id.to_hex()
         )),
         replayed: false,
         settled: None,
-    })
+    }
 }
 
 fn digest_of(node: &DarmNode, model: &str) -> Option<String> {
@@ -310,21 +417,70 @@ fn digest_of(node: &DarmNode, model: &str) -> Option<String> {
         .map(|child| child.sha256.clone())
 }
 
-/// The full council, remembering its decision when it reached one.
+/// Turns in which less time than this is left do not convene a council if
+/// there is already an answer.
+const MIN_COUNCIL_TIME: Duration = Duration::from_secs(30);
+
+/// What the router knows by the time it needs the council.
+struct Handover<'a> {
+    spent: Spent,
+    /// The upper tier's answer, which its verifiers did not approve.
+    draft: Option<Draft>,
+    skills: &'a Skills,
+    started: Instant,
+}
+
+/// The full council, remembering its decision when it reached one. Without
+/// one, the upper tier's own answer stands if its author has the better
+/// record.
 async fn convene<F, Fut>(
     turn: Turn<'_>,
     key: Hash32,
     plan: Plan,
     node: &SharedNode,
-    spent: Spent,
+    handover: Handover<'_>,
     infer: &mut F,
 ) -> Option<Routed>
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
+    let Handover {
+        spent,
+        mut draft,
+        skills,
+        started,
+    } = handover;
+    let left = council_turn::TURN_BUDGET.saturating_sub(started.elapsed());
+    if left < MIN_COUNCIL_TIME
+        && let Some(draft) = draft.take()
+    {
+        return Some(unapproved(&turn, draft, None, &spent.responses, node));
+    }
     let (namespace, question) = (turn.namespace.to_string(), turn.topic.to_string());
-    let mut routed = council_turn::run(turn, plan, node, infer).await?;
+    let request = turn.request;
+    let budget = left.min(council_turn::COUNCIL_BUDGET);
+    let decided = council_turn::run(turn, plan, node, budget, infer).await;
+    let turn = Turn {
+        request,
+        topic: &question,
+        namespace: &namespace,
+    };
+    let Some(mut routed) = decided else {
+        return draft.map(|draft| unapproved(&turn, draft, None, &spent.responses, node));
+    };
+    if routed.settled.is_none()
+        && let Some(draft) = draft
+    {
+        let record = |family: &str| skills.accuracy_milli(family, evidence::kind(&question));
+        let rival = darm_council::roster::family(&routed.route.model);
+        if record(&draft.author.family()) >= record(&rival) {
+            lock(node).router.counters.council += 1;
+            let mut all = spent.responses;
+            all.push(Some(routed.response));
+            return Some(unapproved(&turn, draft, routed.council, &all, node));
+        }
+    }
     let extra = spent.responses.len();
     if extra > 0 {
         let mut all = spent.responses;
@@ -390,7 +546,8 @@ where
     if let Some(value) = exact::solve(turn.topic).filter(|_| plain(turn.request)) {
         return Some(computed(&turn, value, node));
     }
-    let deadline = Instant::now() + council_turn::SHORTCUT_BUDGET;
+    let started = Instant::now();
+    let deadline = started + council_turn::SHORTCUT_BUDGET;
     let (stored, route, skills) = {
         let node = lock(node);
         let settings = &node.config.council;
@@ -418,7 +575,13 @@ where
     let mut spent = Spent::default();
     match (route, stored) {
         (Route::Recall { panel }, Some(stored)) => {
-            let (answer, judges) = (&stored.answer, (&panel, &skills, stored.recalls));
+            let answer = &stored.answer;
+            let judges = Judges {
+                panel: &panel,
+                skills: &skills,
+                recalls: stored.recalls,
+                together: false,
+            };
             let way = stored.author_family();
             if check(&turn, answer, judges, node, deadline, &mut spent, infer).await {
                 let mut held = lock(node);
@@ -435,22 +598,47 @@ where
                 .learn(turn.namespace, turn.topic, &way, false, now_ms());
         }
         (Route::Solo { author, panel }, _) => {
-            let kept = alone(
-                &turn,
-                key,
-                (author, &panel, &skills),
-                node,
-                deadline,
-                &mut spent,
-                infer,
-            )
-            .await;
-            if kept.is_some() {
-                return kept;
+            let attempt = Attempt {
+                author,
+                panel: &panel,
+                skills: &skills,
+                via: Via::Solo,
+            };
+            if let Ok(kept) = alone(&turn, key, attempt, node, &mut spent, infer).await {
+                return Some(kept);
             }
-            lock(node).router.counters.refused += 1;
         }
-        _ => {}
+        (Route::Direct { .. } | Route::Council, _) | (Route::Recall { .. }, None) => {}
     }
-    convene(turn, key, plan, node, spent, infer).await
+    // Too hard, or refused: one strong model before the whole council.
+    let best = {
+        let node = lock(node);
+        let knows = Judgement {
+            checks: node.config.council.router_checks,
+            skills: &skills,
+            kind: evidence::kind(turn.topic),
+            recalls: 0,
+        };
+        router::direct(&plan, knows)
+    };
+    let mut draft = None;
+    if let Route::Direct { author, panel } = best {
+        let attempt = Attempt {
+            author,
+            panel: &panel,
+            skills: &skills,
+            via: Via::Direct,
+        };
+        match alone(&turn, key, attempt, node, &mut spent, infer).await {
+            Ok(kept) => return Some(kept),
+            Err(refused) => draft = refused,
+        }
+    }
+    let handover = Handover {
+        spent,
+        draft,
+        skills: &skills,
+        started,
+    };
+    convene(turn, key, plan, node, handover, infer).await
 }

@@ -369,3 +369,71 @@ fn a_validated_approach_is_reused_for_questions_of_its_shape() {
     assert_eq!(route, Route::Council);
     assert_eq!(known.habit("s", day, 2 * day), Habit::None, "expired");
 }
+
+#[test]
+fn what_one_small_member_cannot_answer_goes_to_the_top_tier_first() {
+    let tiered = plan(&[
+        ("tiny-a", Rank::Reflex),
+        ("tiny-b", Rank::Reflex),
+        ("mid", Rank::Deliberative),
+        ("large", Rank::Consolidator),
+    ]);
+    let skills = unscored();
+    let k = knows(&skills, Checks::default());
+    let hard = "what? and why?";
+    let routes = [
+        router::judge(&tiered, hard, false, &Habit::None, k),
+        router::judge(&tiered, "port?", true, &Habit::None, k),
+        router::judge(&tiered, "port?", false, &Habit::Council, k),
+        // Chosen by habit, it still gets the time a large model needs.
+        router::judge(&tiered, "port?", false, &Habit::Author("large".into()), k),
+    ];
+    for route in routes {
+        let Route::Direct { author, panel } = route else {
+            panic!("{route:?}");
+        };
+        assert_eq!(author.model, "large");
+        let checkers: Vec<_> = panel.members.iter().map(|m| m.model.as_str()).collect();
+        assert_eq!(
+            checkers,
+            ["mid"],
+            "never itself, never an unproven tiny one"
+        );
+    }
+    // Nobody else may check it, so it may not answer alone.
+    let upper_only = Checks {
+        upper_only: true,
+        ..Checks::default()
+    };
+    assert_eq!(
+        router::direct(&tiered, knows(&skills, upper_only)),
+        Route::Council
+    );
+}
+
+#[test]
+fn the_top_tier_member_with_the_best_record_answers_directly() {
+    let tiered = plan(&[
+        ("tiny-a", Rank::Reflex),
+        ("tiny-b", Rank::Reflex),
+        ("large-a", Rank::Consolidator),
+        ("large-b", Rank::Consolidator),
+    ]);
+    let mut skills = unscored();
+    for (model, right) in [("large-a", 3), ("large-b", 9)] {
+        teach(&mut skills, model, 10, 0);
+        for i in 0..10 {
+            let own = Trial {
+                model: model.into(),
+                kind: "general".into(),
+                correct: i < right,
+                approved: None,
+            };
+            assert!(skills.record(model, &own));
+        }
+    }
+    match router::direct(&tiered, knows(&skills, Checks::default())) {
+        Route::Direct { author, .. } => assert_eq!(author.model, "large-b"),
+        other => panic!("{other:?}"),
+    }
+}

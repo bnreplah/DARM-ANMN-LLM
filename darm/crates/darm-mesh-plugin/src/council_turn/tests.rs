@@ -9,7 +9,7 @@ use darm_council::evidence::Trial;
 use mesh_llm_plugin::VirtualModelInvocation;
 use std::sync::Mutex as StdMutex;
 
-fn shared(mode: CouncilMode) -> SharedNode {
+pub(super) fn shared(mode: CouncilMode) -> SharedNode {
     let mut config = DarmConfig::default();
     config.council.mode = mode;
     config.council.audit_milli = 0;
@@ -19,14 +19,14 @@ fn shared(mode: CouncilMode) -> SharedNode {
     ))
 }
 
-fn candidates(models: &[&str]) -> Vec<VirtualModelCandidate> {
+pub(super) fn candidates(models: &[&str]) -> Vec<VirtualModelCandidate> {
     models
         .iter()
         .map(|m| serde_json::from_value(json!({"model_id": m})).unwrap())
         .collect()
 }
 
-fn completion(text: &str) -> HostInferenceResponse {
+pub(super) fn completion(text: &str) -> HostInferenceResponse {
     HostInferenceResponse {
         status_code: 200,
         body: json!({
@@ -38,7 +38,7 @@ fn completion(text: &str) -> HostInferenceResponse {
 }
 
 /// Answers by model; reviews by putting the answer mentioning 9443 first.
-fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
+pub(super) fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
     let last = request.request["messages"]
         .as_array()
         .and_then(|m| m.last())
@@ -69,7 +69,7 @@ fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
     }
 }
 
-type Log = Arc<StdMutex<Vec<String>>>;
+pub(super) type Log = Arc<StdMutex<Vec<String>>>;
 
 async fn turn(node: &SharedNode, request: Value, models: &[&str]) -> (VirtualModelResponse, Log) {
     let log: Log = Arc::default();
@@ -97,7 +97,7 @@ fn ask_port(council: Option<bool>) -> Value {
     request
 }
 
-fn header<'a>(response: &'a VirtualModelResponse, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(response: &'a VirtualModelResponse, name: &str) -> Option<&'a str> {
     response
         .headers
         .iter()
