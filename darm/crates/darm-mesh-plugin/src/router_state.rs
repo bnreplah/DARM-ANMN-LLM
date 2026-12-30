@@ -12,6 +12,7 @@ use crate::auto_outcome::rejects;
 use crate::council_state::{decision_id, read_bounded, write_private};
 use darm_core::{DarmError, Hash32, Result};
 use darm_cortex::chain::{ChainLink, SegmentChain};
+use darm_council::approach::{self, Approaches, Habit};
 use darm_council::evidence::{Skills, Trial};
 use darm_council::roster;
 use serde::{Deserialize, Serialize};
@@ -19,8 +20,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Queries remembered at once; the oldest is forgotten first.
+/// Queries remembered at once; old, seldom recalled ones are forgotten first.
 const MAX_LIVE: usize = 1_024;
+const DAY_MS: u64 = 86_400_000;
 /// Log lines before superseded entries are dropped.
 const MAX_LINES: usize = 4_096;
 const MAX_ANSWER_BYTES: usize = 32 * 1024;
@@ -56,6 +58,16 @@ pub struct Decision {
     /// Hex digest of the entry this one supersedes.
     pub parent: Option<String>,
     pub at_ms: u64,
+    /// Times it has resurfaced and passed its check again.
+    #[serde(default)]
+    pub recalls: u32,
+}
+
+impl Decision {
+    pub fn author_family(&self) -> String {
+        let model = self.author.rsplit_once('@').map_or("", |(model, _)| model);
+        roster::family(model)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,12 +75,13 @@ pub struct Decision {
 enum Entry {
     Decided { key: Hash32, decision: Decision },
     Revoked { key: Hash32 },
+    Recalled { key: Hash32 },
 }
 
 impl Entry {
     fn key(&self) -> Hash32 {
         match self {
-            Self::Decided { key, .. } | Self::Revoked { key } => *key,
+            Self::Decided { key, .. } | Self::Revoked { key } | Self::Recalled { key } => *key,
         }
     }
 }
@@ -82,6 +95,8 @@ struct Line {
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct RouterCounters {
+    /// Computed, without a model.
+    pub exact: u64,
     pub recalled: u64,
     pub solo: u64,
     pub council: u64,
@@ -103,6 +118,8 @@ pub struct RouterState {
     path: Option<PathBuf>,
     /// What each model has proven, from answers with a known truth.
     pub skills: Skills,
+    /// Which way of answering was validated, per namespace and question shape.
+    pub approaches: Approaches,
     pub counters: RouterCounters,
 }
 
@@ -141,8 +158,41 @@ pub fn query_key(namespace: &str, request: &serde_json::Value) -> Hash32 {
     Hash32::digest("router-query", &bytes)
 }
 
-fn skills_path(log: &std::path::Path) -> PathBuf {
-    log.with_file_name("skills.json")
+const SKILLS: &str = "skills.json";
+const APPROACHES: &str = "approaches.json";
+
+/// Namespaces never share approaches: one tenant cannot steer another.
+fn shape_key(namespace: &str, question: &str) -> String {
+    let text = format!("{namespace}\0{}", approach::shape(question));
+    Hash32::digest("router-shape", text.as_bytes()).to_hex()
+}
+
+/// A state file next to the log; `ok` checks its bounds.
+fn load<T: Default + serde::de::DeserializeOwned>(
+    log: &Path,
+    name: &str,
+    ok: impl Fn(&T) -> bool,
+) -> Result<T> {
+    let Some(bytes) = read_bounded(&log.with_file_name(name))? else {
+        return Ok(T::default());
+    };
+    let state: T = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+    if ok(&state) {
+        Ok(state)
+    } else {
+        Err(damaged())
+    }
+}
+
+/// Best effort: a failed write loses learning, never a turn.
+fn save<T: Serialize>(log: Option<&Path>, name: &str, state: &T) {
+    let Some(log) = log else { return };
+    let written = serde_json::to_vec(state)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| write_private(&log.with_file_name(name), &bytes));
+    if let Err(error) = written {
+        tracing::warn!(%error, name, "darm router could not save its state");
+    }
 }
 
 fn damaged() -> DarmError {
@@ -157,13 +207,8 @@ impl RouterState {
             path: Some(path.to_path_buf()),
             ..Self::default()
         };
-        if let Some(bytes) = read_bounded(&skills_path(path))? {
-            let skills: Skills = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
-            if !skills.in_bounds() {
-                return Err(damaged());
-            }
-            state.skills = skills;
-        }
+        state.skills = load(path, SKILLS, Skills::in_bounds)?;
+        state.approaches = load(path, APPROACHES, Approaches::in_bounds)?;
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(state),
@@ -203,16 +248,24 @@ impl RouterState {
             Entry::Decided { key, decision } => {
                 self.live.insert(key, Live { decision, digest });
                 if self.live.len() > MAX_LIVE {
+                    // Each doubling of recalls is worth a day of youth.
+                    let kept_until =
+                        |d: &Decision| d.at_ms + u64::from((d.recalls + 1).ilog2()) * DAY_MS;
                     let oldest = self
                         .live
                         .iter()
-                        .min_by_key(|(k, l)| (l.decision.at_ms, **k))
+                        .min_by_key(|(k, l)| (kept_until(&l.decision), **k))
                         .map(|(k, _)| *k);
                     oldest.map(|k| self.live.remove(&k));
                 }
             }
             Entry::Revoked { key } => {
                 self.live.remove(&key);
+            }
+            Entry::Recalled { key } => {
+                if let Some(live) = self.live.get_mut(&key) {
+                    live.decision.recalls = live.decision.recalls.saturating_add(1);
+                }
             }
         }
     }
@@ -307,6 +360,36 @@ impl RouterState {
         }
     }
 
+    /// A stored answer resurfaced and passed its check. Its age is unchanged:
+    /// being asked often does not keep an answer past its time.
+    pub fn recalled(&mut self, key: Hash32, now_ms: u64) {
+        if self.live.contains_key(&key) {
+            self.append(Entry::Recalled { key }, now_ms);
+        }
+    }
+
+    pub fn habit(&self, namespace: &str, question: &str, ttl_ms: u64, now_ms: u64) -> Habit {
+        let key = shape_key(namespace, question);
+        self.approaches.habit(&key, ttl_ms, now_ms)
+    }
+
+    /// An answer reached by `way` was validated, or refused.
+    pub fn learn(&mut self, namespace: &str, question: &str, way: &str, ok: bool, now_ms: u64) {
+        let key = shape_key(namespace, question);
+        self.approaches.learn(&key, way, ok, now_ms);
+        save(self.path.as_deref(), APPROACHES, &self.approaches);
+    }
+
+    /// Drop an answer someone rejected, and hold it against its author.
+    fn reject(&mut self, key: Hash32, now_ms: u64) {
+        let Some(decision) = self.live.get(&key).map(|l| l.decision.clone()) else {
+            return;
+        };
+        self.revoke(key, now_ms);
+        let way = decision.author_family();
+        self.learn(&decision.namespace, &decision.question, &way, false, now_ms);
+    }
+
     fn matching(&self, id: Hash32) -> Vec<(Hash32, String)> {
         self.live
             .iter()
@@ -318,7 +401,7 @@ impl RouterState {
     /// Forget the answer a caller reported as unhelpful (by decision id).
     pub fn disown(&mut self, id: Hash32, now_ms: u64) {
         for (key, _) in self.matching(id) {
-            self.revoke(key, now_ms);
+            self.reject(key, now_ms);
         }
     }
 
@@ -326,7 +409,7 @@ impl RouterState {
     pub fn follow_up(&mut self, id: Hash32, next: &str, now_ms: u64) {
         for (key, question) in self.matching(id) {
             if rejects(&question, next) {
-                self.revoke(key, now_ms);
+                self.reject(key, now_ms);
             }
         }
     }
@@ -335,6 +418,8 @@ impl RouterState {
     pub fn clear(&mut self) -> Result<usize> {
         let held = self.live.len();
         self.live.clear();
+        self.approaches = Approaches::default();
+        save(self.path.as_deref(), APPROACHES, &self.approaches);
         self.compact()?;
         Ok(held)
     }
@@ -351,14 +436,7 @@ impl RouterState {
             .iter()
             .filter(|t| self.skills.record(&roster::family(&t.model), t))
             .count();
-        if let Some(path) = &self.path {
-            let written = serde_json::to_vec(&self.skills)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| write_private(&skills_path(path), &bytes));
-            if let Err(error) = written {
-                tracing::warn!(%error, "darm router could not save model scores");
-            }
-        }
+        save(self.path.as_deref(), SKILLS, &self.skills);
         taken
     }
 

@@ -9,14 +9,16 @@
 //!                    no ───────────────────────────────────────────────── council
 //! ```
 //!
-//! Nothing is answered alone and unchecked, and no model checks itself.
+//! Before any of this, [`crate::exact`] answers what a program can. No answer
+//! from a model is used alone and unchecked, and no model checks itself.
 //!
 //! Who checks depends on what is known. Once models have been scored on
 //! answers with a known truth, a mixed panel is weighed by evidence
 //! ([`crate::evidence`]), tiny models included. Until then only members
 //! ranked above reflex may verify, by majority.
 
-use crate::evidence::Skills;
+use crate::approach::Habit;
+use crate::evidence::{Skills, familiarity};
 use crate::roster::{Member, Plan, Rank};
 
 /// Members asked to check one answer.
@@ -103,6 +105,8 @@ pub struct Judgement<'a> {
     pub skills: &'a Skills,
     /// [`crate::evidence::kind`] of the question.
     pub kind: &'a str,
+    /// Times the stored answer has resurfaced and passed; 0 for a new one.
+    pub recalls: u32,
 }
 
 fn base(plan: &Plan) -> impl Iterator<Item = &Member> {
@@ -125,6 +129,11 @@ impl Judgement<'_> {
         self.skills.weight(&member.family(), self.kind, true)
     }
 
+    /// Evidence the answer starts with.
+    fn prior(&self) -> f64 {
+        familiarity(self.recalls, self.checks.threshold())
+    }
+
     fn allowed(&self, member: &Member) -> bool {
         !self.checks.upper_only || member.rank == Rank::Consolidator
     }
@@ -145,7 +154,7 @@ impl Judgement<'_> {
         found.sort_by(|a, b| b.1.total_cmp(&a.1));
         found.truncate(MAX_PANEL);
         found.sort_by_key(|(m, _)| m.rank);
-        let reachable: f64 = found.iter().map(|(_, yes)| yes).sum();
+        let reachable: f64 = self.prior() + found.iter().map(|(_, yes)| yes).sum::<f64>();
         let approvers = found.iter().filter(|(_, yes)| *yes > 0.0).count();
         let enough =
             reachable >= self.checks.threshold() && approvers >= self.checks.min_verifiers.max(1);
@@ -202,7 +211,7 @@ impl Judgement<'_> {
         if !panel.weighed {
             return done.then_some(yes * 2 > asked.len() && yes >= needed);
         }
-        let mut score = 0.0;
+        let mut score = self.prior();
         let mut approvers = 0;
         let mut senior = false;
         for (member, verdict) in asked {
@@ -239,30 +248,44 @@ pub fn simple(question: &str) -> bool {
 }
 
 /// Initial judgment for a query not seen before. `doubted` is the gate's
-/// opinion that this kind of question needs more than one mind.
-pub fn judge(plan: &Plan, question: &str, doubted: bool, knows: Judgement<'_>) -> Route {
-    if doubted || !simple(question) {
-        return Route::Council;
-    }
-    // The base member best at this kind of question, then the best regarded;
-    // between equals, the smaller one.
-    let author = base(plan).max_by_key(|m| {
-        (
-            knows.skills.accuracy_milli(&m.family(), knows.kind),
-            m.standing,
-            std::cmp::Reverse(m.rank),
-        )
-    });
-    let Some(author) = author else {
-        return Route::Council;
+/// opinion that this kind of question needs more than one mind; `habit`, what
+/// worked for questions of this shape, overrules it.
+pub fn judge(
+    plan: &Plan,
+    question: &str,
+    doubted: bool,
+    habit: &Habit,
+    knows: Judgement<'_>,
+) -> Route {
+    let author = match habit {
+        Habit::Author(family) => {
+            let mut everyone = base(plan).chain(plan.upper.iter());
+            everyone.find(|m| m.family() == *family)
+        }
+        Habit::Council | Habit::None => None,
     };
-    match knows.panel(plan, author, author.rank) {
-        Some(panel) => Route::Solo {
+    let guess = || {
+        if doubted || *habit == Habit::Council || !simple(question) {
+            return None;
+        }
+        // The base member best at this kind of question, then the best
+        // regarded; between equals, the smaller one.
+        base(plan).max_by_key(|m| {
+            (
+                knows.skills.accuracy_milli(&m.family(), knows.kind),
+                m.standing,
+                std::cmp::Reverse(m.rank),
+            )
+        })
+    };
+    let solo = author.or_else(guess).and_then(|author| {
+        let panel = knows.panel(plan, author, author.rank)?;
+        Some(Route::Solo {
             author: author.clone(),
             panel,
-        },
-        None => Route::Council,
-    }
+        })
+    });
+    solo.unwrap_or(Route::Council)
 }
 
 /// A query seen before, whose stored answer `author` wrote.

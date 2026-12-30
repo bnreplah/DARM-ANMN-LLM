@@ -9,6 +9,8 @@
 //! - [`ballot`]: the review prompt and a strict ballot parser.
 //! - [`children`]: the manifest of child models nested inside `darm`.
 //! - [`router`]: whether a query needs a council at all.
+//! - [`exact`]: questions a program answers better than a model.
+//! - [`approach`]: which way of answering has worked before.
 //! - [`evidence`]: what each model has proven, so weak judges add up.
 //! - [`ternary`]: a layer of ternary-weight units that learns when to
 //!   escalate and which members to seat.
@@ -18,10 +20,12 @@
 //! or random source. It emits [`deliberation::Call`]s and is fed replies.
 #![forbid(unsafe_code)]
 
+pub mod approach;
 pub mod ballot;
 pub mod children;
 pub mod deliberation;
 pub mod evidence;
+pub mod exact;
 pub mod learning;
 pub mod roster;
 pub mod router;

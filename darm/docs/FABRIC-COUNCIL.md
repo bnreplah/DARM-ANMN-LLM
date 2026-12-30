@@ -174,6 +174,32 @@ Limits:
   and are kept in an owner-only `skills.json`.
 - Small calibration sets give rough scores. Recalibrate after changing a model.
 
+## Exact answers, approaches and rehearsal
+
+**Exact answers.** A question that is entirely arithmetic (`What is 33 + 48?`,
+`15% of 80`) is computed with exact fractions, without a model
+(`path=exact;calls=0`). Ambiguous text such as `9/11` or a date, and requests
+with a system prompt, tools or an output format, still go to the models; the
+computed value then checks what they say, and a wrong sum is never remembered.
+
+**Approaches.** The router also remembers *how* an answer was reached, once it
+has been validated. Questions are reduced to their shape ("what is the capital
+of @") so the lesson carries over to new questions:
+
+- a model whose answers to a shape were validated is asked first next time;
+- a refusal costs two confirmations;
+- after two refusals with nothing confirmed, the shape goes straight to the
+  council instead of wasting a lone attempt.
+
+An approach never replaces the check. Shapes are stored as hashes, per
+namespace, in an owner-only `approaches.json`.
+
+**Rehearsal.** Each time a stored answer resurfaces *and passes its check*, it
+starts the next check with more evidence: `0.3 x ln(1 + recalls)`, at most half
+of what is needed. The answer is also kept longer when memory is full. A
+familiar answer therefore needs fewer judges, but repetition alone can never
+approve one, a refusal erases it, and asking often does not extend its expiry.
+
 ## The new layer: a ternary gate
 
 `darm_council::ternary` is a single linear layer with weights in {-1, 0, +1},

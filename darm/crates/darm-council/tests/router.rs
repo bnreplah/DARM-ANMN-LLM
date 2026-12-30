@@ -1,5 +1,6 @@
 //! The decision router's choices.
 
+use darm_council::approach::{Approaches, Habit, shape};
 use darm_council::evidence::{Skills, Trial, kind};
 use darm_council::roster::{self, Member, Plan, Rank, Shape};
 use darm_council::router::{self, Checks, Judgement, Route};
@@ -32,6 +33,7 @@ fn knows(skills: &Skills, checks: Checks) -> Judgement<'_> {
         checks,
         skills,
         kind: "general",
+        recalls: 0,
     }
 }
 
@@ -71,7 +73,13 @@ fn a_simple_question_is_answered_alone_only_if_someone_can_check_it() {
     ]);
     let skills = unscored();
     let k = knows(&skills, Checks::default());
-    match router::judge(&tiered, "which port is the gateway on?", false, k) {
+    match router::judge(
+        &tiered,
+        "which port is the gateway on?",
+        false,
+        &Habit::None,
+        k,
+    ) {
         Route::Solo { author, panel } => {
             assert_eq!(author.rank, Rank::Reflex);
             assert_eq!(panel.members.len(), 1);
@@ -81,7 +89,10 @@ fn a_simple_question_is_answered_alone_only_if_someone_can_check_it() {
         other => panic!("{other:?}"),
     }
     let tiny_only = plan(&[("tiny-a", Rank::Reflex), ("tiny-b", Rank::Reflex)]);
-    assert_eq!(router::judge(&tiny_only, "port?", false, k), Route::Council);
+    assert_eq!(
+        router::judge(&tiny_only, "port?", false, &Habit::None, k),
+        Route::Council
+    );
     let author = member("tiny-a", Rank::Reflex);
     assert_eq!(router::recognized(&tiny_only, &author, k), Route::Council);
 }
@@ -95,7 +106,10 @@ fn doubt_and_hard_questions_go_to_the_council() {
     ]);
     let skills = unscored();
     let k = knows(&skills, Checks::default());
-    assert_eq!(router::judge(&tiered, "port?", true, k), Route::Council);
+    assert_eq!(
+        router::judge(&tiered, "port?", true, &Habit::None, k),
+        Route::Council
+    );
     let long = "x".repeat(router::MAX_SIMPLE_CHARS + 1);
     for hard in [
         "",
@@ -105,7 +119,7 @@ fn doubt_and_hard_questions_go_to_the_council() {
         &long,
     ] {
         assert_eq!(
-            router::judge(&tiered, hard, false, k),
+            router::judge(&tiered, hard, false, &Habit::None, k),
             Route::Council,
             "{hard}"
         );
@@ -278,4 +292,78 @@ fn strengths_are_learned_per_kind_of_question() {
             approved: None,
         }
     ));
+}
+
+#[test]
+fn resurfacing_helps_a_little_and_never_decides() {
+    let tiered = plan(&[
+        ("writer", Rank::Reflex),
+        ("large", Rank::Consolidator),
+        ("other", Rank::Consolidator),
+    ]);
+    let author = member("writer", Rank::Reflex);
+    let mut skills = Skills::default();
+    teach(&mut skills, "large", 9, 3); // odds of 2.5 to 1: not enough alone
+    teach(&mut skills, "yes-man", 10, 10);
+    let seen = |recalls| Judgement {
+        recalls,
+        ..knows(&skills, Checks::default())
+    };
+    assert_eq!(
+        router::recognized(&tiered, &author, seen(0)),
+        Route::Council
+    );
+    let Route::Recall { panel } = router::recognized(&tiered, &author, seen(9)) else {
+        panic!("a familiar answer needs less");
+    };
+    let says = |model: &str, yes| (member(model, Rank::Consolidator), Some(yes));
+    let settle = |recalls, vote| seen(recalls).settle(&panel, &[vote], true);
+    assert_eq!(settle(9, says("large", true)), Some(true));
+    // However often it was asked, somebody who can tell must still say yes.
+    assert_eq!(settle(u32::MAX, says("large", false)), Some(false));
+    assert_eq!(settle(u32::MAX, says("yes-man", true)), Some(false));
+    assert_eq!(seen(u32::MAX).settle(&panel, &[], true), Some(false));
+}
+
+#[test]
+fn a_validated_approach_is_reused_for_questions_of_its_shape() {
+    let france = shape("What is the capital of France?");
+    assert_eq!(
+        france,
+        shape("What is the capital of  New Zealand ?").trim_end_matches(" ?")
+    );
+    assert_ne!(france, shape("What is the currency of France?"));
+    assert_eq!(shape("What is 3 + 4?"), "what is # + #");
+
+    let tiered = plan(&[
+        ("a", Rank::Reflex),
+        ("b", Rank::Reflex),
+        ("large", Rank::Consolidator),
+    ]);
+    let skills = unscored();
+    let k = knows(&skills, Checks::default());
+    let mut known = Approaches::default();
+    let day = 86_400_000;
+    known.learn("s", "b", true, 1);
+    let habit = known.habit("s", day, 2);
+    assert_eq!(habit, Habit::Author("b".into()));
+    // Overrules doubt about the question, not the need for a check.
+    match router::judge(&tiered, "q?", true, &habit, k) {
+        Route::Solo { author, panel } => {
+            assert_eq!(author.model, "b");
+            assert_eq!(panel.members[0].model, "large");
+        }
+        other => panic!("{other:?}"),
+    }
+    known.learn("s", "b", false, 3);
+    assert_eq!(
+        known.habit("s", day, 4),
+        Habit::None,
+        "one refusal outweighs"
+    );
+    known.learn("s", "a", false, 5);
+    assert_eq!(known.habit("s", day, 6), Habit::Council);
+    let route = router::judge(&tiered, "q?", false, &Habit::Council, k);
+    assert_eq!(route, Route::Council);
+    assert_eq!(known.habit("s", day, 2 * day), Habit::None, "expired");
 }

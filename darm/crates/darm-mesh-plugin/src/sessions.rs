@@ -441,10 +441,7 @@ impl Sessions {
             }
             if !item.target.is_empty() {
                 if self.sessions.contains_key(&item.target) {
-                    match self.seal(&item.target.clone(), &item.message, now_ms) {
-                        Ok(mut frames) => out.append(&mut frames),
-                        Err(error) => tracing::debug!(%error, "darm seal failed"),
-                    }
+                    out.append(&mut self.seal_or_drop(&item.target, &item.message, now_ms));
                 } else if self.mode == SessionMode::Preferred {
                     out.push(item);
                 }
@@ -458,16 +455,21 @@ impl Sessions {
             if self.mode == SessionMode::Required || all_sealed {
                 let peers: Vec<String> = self.sessions.keys().cloned().collect();
                 for peer in peers {
-                    match self.seal(&peer, &item.message, now_ms) {
-                        Ok(mut frames) => out.append(&mut frames),
-                        Err(error) => tracing::debug!(%error, "darm seal failed"),
-                    }
+                    out.append(&mut self.seal_or_drop(&peer, &item.message, now_ms));
                 }
             } else {
                 out.push(item);
             }
         }
         out
+    }
+
+    /// A message that cannot be sealed is dropped, never sent in the clear.
+    fn seal_or_drop(&mut self, peer: &str, message: &Wire, now_ms: u64) -> Vec<Outbound> {
+        self.seal(peer, message, now_ms).unwrap_or_else(|error| {
+            tracing::debug!(%error, "darm seal failed");
+            Vec::new()
+        })
     }
 
     /// Expire stale handshakes and sessions and retry peers without one.

@@ -418,7 +418,7 @@ async fn start_calibration(State(inner): State<App>, Json(exam): Json<Exam>) -> 
     training::check(&exam.examples).map_err(refuse)?;
     let count = exam.examples.len();
     if !(1..=calibration::MAX_EXAMPLES).contains(&count) {
-        return Err(refuse("calibration needs 1 to 100 examples"));
+        return Err(refuse("calibration needs 1 to 400 examples"));
     }
     let node = inner.settings.node.clone();
     let mut models = node.models().await.unwrap_or_default();

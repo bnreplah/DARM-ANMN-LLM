@@ -4,6 +4,7 @@ use super::*;
 use crate::chat::handle_with;
 use crate::config::DarmConfig;
 use darm_core::NodeIdentity;
+use darm_council::approach::Habit;
 use darm_council::evidence::Trial;
 use mesh_llm_plugin::VirtualModelInvocation;
 use std::sync::Mutex as StdMutex;
@@ -327,4 +328,59 @@ async fn scored_models_are_asked_a_tier_at_a_time() {
     );
     // The only other tiny model is not enough alone, so the large one follows.
     assert_eq!(calls[1..], ["check bitnet-a", "check judge"]);
+}
+
+async fn sum(node: &SharedNode, messages: Value) -> (VirtualModelResponse, usize) {
+    let calls = Arc::new(StdMutex::new(0));
+    let seen = Arc::clone(&calls);
+    let invocation = VirtualModelInvocation {
+        request: json!({"messages": messages, "darm": {"recall": false}}),
+        candidates: candidates(&["bitnet-a", "bitnet-b", "judge"]),
+        response_adapter: String::new(),
+    };
+    let (response, _) = handle_with(invocation, Arc::clone(node), None, move |attempt| {
+        *seen.lock().unwrap() += 1;
+        let reply = host(&attempt);
+        async move { Ok(reply) }
+    })
+    .await;
+    let calls = *calls.lock().unwrap();
+    (response, calls)
+}
+
+#[tokio::test]
+async fn arithmetic_is_computed_unless_the_request_asks_for_more() {
+    let node = routed_node();
+    let ask = json!({"role": "user", "content": "What is 33 + 48?"});
+    let (response, calls) = sum(&node, json!([ask])).await;
+    assert_eq!(response.body["choices"][0]["message"]["content"], "81");
+    assert_eq!(calls, 0);
+    let told = json!([{"role": "system", "content": "Answer in French."}, ask]);
+    let (response, calls) = sum(&node, told).await;
+    assert!(calls > 0);
+    // The models here never say 81, so nothing wrong is remembered.
+    assert!(
+        !header(&response, "x-darm-router")
+            .unwrap()
+            .contains("exact")
+    );
+    assert_eq!(node.lock().unwrap().router.len(), 0);
+}
+
+#[tokio::test]
+async fn validation_teaches_the_approach_and_each_recall_counts() {
+    let node = routed_node();
+    routed(&node, "YES", "team").await;
+    let question = "which port is the gateway on?";
+    let habit = |ns: &str| {
+        let node = node.lock().unwrap();
+        node.router.habit(ns, question, u64::MAX, now_ms())
+    };
+    assert!(matches!(habit("team"), Habit::Author(_)));
+    assert_eq!(habit("elsewhere"), Habit::None, "not shared");
+    routed(&node, "YES", "team").await;
+    routed(&node, "YES", "team").await;
+    assert_eq!(node.lock().unwrap().router.counters.recalled, 2);
+    routed(&node, "NO", "team").await;
+    assert!(!matches!(habit("team"), Habit::Council));
 }

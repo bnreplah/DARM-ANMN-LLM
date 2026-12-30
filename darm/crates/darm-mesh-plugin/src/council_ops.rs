@@ -85,6 +85,7 @@ fn status(node: &SharedNode) -> Value {
             "confidence": settings.router_checks.confidence,
             "skills": node.router.skills,
             "remembered": node.router.len(),
+            "approaches": node.router.approaches.len(),
             "counters": node.router.counters,
         },
     })

@@ -16,11 +16,16 @@ use darm_council::evidence::{Skills, Trial, kind};
 use darm_council::roster::{self, Member, Rank, Shape, family};
 use darm_council::router::{self, Checks, Judgement, Route};
 use serde::Serialize;
+use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use tokio::task::JoinSet;
 
 pub const MAX_MODELS: usize = 8;
-pub const MAX_EXAMPLES: usize = 100;
+pub const MAX_EXAMPLES: usize = 400;
 const ANSWER_TOKENS: u32 = 96;
+/// Right and wrong answers judged alike before a judge is left out.
+const ENOUGH: usize = 10;
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Tally {
@@ -72,7 +77,7 @@ pub struct Progress {
     pub done: usize,
     pub total: usize,
     pub models: Vec<Model>,
-    /// The combined panel first, then each model alone.
+    /// The weighed panel, a plain majority, then each model alone.
     pub held_out: Vec<Held>,
     pub message: String,
 }
@@ -99,37 +104,135 @@ struct Judged {
     verdicts: Vec<(usize, Option<bool>)>,
 }
 
-/// Every model answers; every model of another family judges.
-async fn examine(node: &Node, models: &[String], question: &str, accept: &[String]) -> Vec<Judged> {
-    let mut judged = Vec::new();
-    for (author, model) in models.iter().enumerate() {
-        let Some(answer) = node.chat(model, None, question, ANSWER_TOKENS).await else {
-            continue;
-        };
-        let mut verdicts = Vec::new();
-        for (judge, other) in models.iter().enumerate() {
-            if family(other) == family(model) {
-                continue;
-            }
-            let mut nonce = [0u8; 6];
-            // Without randomness the fence is guessable, not absent.
-            let _ = getrandom::fill(&mut nonce);
-            let user = router::verify_prompt(question, &hex::encode(nonce), &answer);
-            let system = Some(router::VERIFY_SYSTEM);
-            let reply = node
-                .chat(other, system, &user, router::VERDICT_TOKENS)
-                .await;
-            verdicts.push((judge, reply.as_deref().and_then(router::verdict)));
-        }
-        judged.push(Judged {
-            author,
-            correct: is_right(&answer, accept),
-            kind: kind(question),
-            held_out: false,
-            verdicts,
-        });
+/// Run one job per model at the same time; results in the models' order.
+/// Dropping the future stops the jobs.
+async fn each<T, Fut>(models: &[String], job: impl Fn(String) -> Fut) -> Vec<Option<T>>
+where
+    T: Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    let mut jobs = JoinSet::new();
+    for (index, model) in models.iter().enumerate() {
+        let job = job(model.clone());
+        jobs.spawn(async move { (index, job.await) });
     }
-    judged
+    let mut results: Vec<Option<T>> = models.iter().map(|_| None).collect();
+    while let Some(done) = jobs.join_next().await {
+        if let Ok((index, result)) = done {
+            results[index] = Some(result);
+        }
+    }
+    results
+}
+
+/// Every model answers; every model of another family judges.
+/// Word-for-word equal answers are judged once and the verdict reused; judges
+/// in `silent` are not asked.
+async fn examine(
+    node: &Node,
+    models: &[String],
+    silent: &[String],
+    question: &str,
+    accept: &[String],
+) -> Vec<Judged> {
+    let answers = each(models, |model| {
+        let (node, question) = (node.clone(), question.to_string());
+        async move { node.chat(&model, None, &question, ANSWER_TOKENS).await }
+    })
+    .await;
+    // One prompt per answer, the same for every judge.
+    let prompts: Vec<Option<String>> = answers
+        .iter()
+        .map(|answer| {
+            let mut nonce = [0u8; 6];
+            getrandom::fill(&mut nonce).ok()?;
+            let answer = answer.as_ref()?.as_ref()?;
+            Some(router::verify_prompt(question, &hex::encode(nonce), answer))
+        })
+        .collect();
+    let families: Arc<Vec<String>> = Arc::new(models.iter().map(|m| family(m)).collect());
+    let sheets: Arc<Vec<(usize, usize, String)>> = Arc::new(
+        answers
+            .iter()
+            .enumerate()
+            .filter_map(|(author, answer)| {
+                let answer = answer.as_ref()?.as_ref()?;
+                let same = |a: &Option<Option<String>>| {
+                    a.as_ref().and_then(Option::as_deref).map(str::trim) == Some(answer.trim())
+                };
+                let first = answers.iter().position(same)?;
+                Some((author, first, prompts[first].clone()?))
+            })
+            .collect(),
+    );
+    let verdicts = each(models, |judge| {
+        let (node, sheets) = (node.clone(), Arc::clone(&sheets));
+        let families = Arc::clone(&families);
+        let asked = !silent.contains(&judge);
+        async move {
+            let mut said = Vec::new();
+            let mut known: HashMap<usize, Option<bool>> = HashMap::new();
+            for (author, first, user) in sheets.iter().filter(|_| asked) {
+                if family(&judge) == families[*author] {
+                    continue;
+                }
+                let verdict = match known.get(first) {
+                    Some(verdict) => *verdict,
+                    None => {
+                        let system = Some(router::VERIFY_SYSTEM);
+                        let reply = node
+                            .chat(&judge, system, user, router::VERDICT_TOKENS)
+                            .await;
+                        reply.as_deref().and_then(router::verdict)
+                    }
+                };
+                known.insert(*first, verdict);
+                said.push((*author, verdict));
+            }
+            said
+        }
+    })
+    .await;
+    sheets
+        .iter()
+        .filter_map(|(author, _, _)| {
+            let answer = answers[*author].as_ref()?.as_ref()?;
+            let of = |said: &Vec<(usize, Option<bool>)>| {
+                said.iter().find(|(a, _)| a == author).map(|(_, v)| *v)
+            };
+            Some(Judged {
+                author: *author,
+                correct: is_right(answer, accept),
+                kind: kind(question),
+                held_out: false,
+                verdicts: verdicts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(judge, said)| Some((judge, of(said.as_ref()?)?)))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Judges that have said the same thing about everything so far, right and
+/// wrong: asking them more teaches nothing.
+fn silent(models: &[String], judged: &[Judged]) -> Vec<String> {
+    let monotone = |judge: usize| {
+        let said = |correct: bool| {
+            let answers = judged.iter().filter(move |j| j.correct == correct);
+            answers
+                .filter_map(|j| j.verdicts.iter().find(|(m, _)| *m == judge))
+                .map(|(_, verdict)| *verdict == Some(true))
+                .collect::<Vec<bool>>()
+        };
+        let (right, wrong) = (said(true), said(false));
+        right.len() >= ENOUGH
+            && wrong.len() >= ENOUGH
+            && right.iter().chain(&wrong).all(|yes| *yes == right[0])
+    };
+    let quiet = (0..models.len()).filter(|judge| monotone(*judge));
+    quiet.map(|judge| models[judge].clone()).collect()
 }
 
 /// What the router learns: everything not held out.
@@ -212,6 +315,7 @@ fn held_out(
         ..Held::default()
     };
     let mut together = named("All together, weighed");
+    let mut majority = named("Simple majority, unweighed");
     let mut alone: Vec<Held> = models.iter().map(|m| named(m)).collect();
     for j in judged.iter().filter(|j| j.held_out) {
         let pick = |held: &mut Held, yes: bool| {
@@ -231,7 +335,10 @@ fn held_out(
             checks,
             skills: &skills,
             kind: j.kind,
+            recalls: 0,
         };
+        let yes = asked.iter().filter(|(_, v)| *v == Some(true)).count();
+        pick(&mut majority, yes * 2 > asked.len());
         pick(
             &mut together,
             router_approves(models, j.author, &asked, ranks, knows),
@@ -240,7 +347,7 @@ fn held_out(
             pick(&mut alone[*judge], *verdict == Some(true));
         }
     }
-    let mut all = vec![together];
+    let mut all = vec![together, majority];
     all.extend(alone);
     all
 }
@@ -279,7 +386,14 @@ pub async fn run(
     let total = examples.len();
     let mut judged: Vec<Judged> = Vec::new();
     for (index, example) in examples.iter().enumerate() {
-        let mut found = examine(&node, &models, &example.prompt, &example.accept).await;
+        let mut found = examine(
+            &node,
+            &models,
+            &silent(&models, &judged),
+            &example.prompt,
+            &example.accept,
+        )
+        .await;
         if found.is_empty() {
             return finish(&progress, State::Failed, "no model answered");
         }
@@ -304,6 +418,24 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_judge_that_never_varies_is_no_longer_asked() {
+        let models: Vec<String> = ["author", "yes-man", "good"].map(String::from).to_vec();
+        let judged = |n: usize| -> Vec<Judged> {
+            (0..n)
+                .map(|i| Judged {
+                    author: 0,
+                    correct: i % 2 == 0,
+                    kind: "general",
+                    held_out: false,
+                    verdicts: vec![(1, Some(true)), (2, Some(i % 2 == 0))],
+                })
+                .collect()
+        };
+        assert!(silent(&models, &judged(2 * ENOUGH - 2)).is_empty());
+        assert_eq!(silent(&models, &judged(2 * ENOUGH)), ["yes-man"]);
+    }
 
     #[test]
     fn held_out_answers_teach_nothing_and_measure_the_combination() {

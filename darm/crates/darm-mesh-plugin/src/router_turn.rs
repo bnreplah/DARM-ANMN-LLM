@@ -8,8 +8,10 @@ use crate::node::DarmNode;
 use crate::router_state::{Decision, Via};
 use darm_core::Hash32;
 use darm_core::time::now_ms;
+use darm_council::approach;
 use darm_council::deliberation::{Call, Prompt};
 use darm_council::evidence::{self, Skills};
+use darm_council::exact::{self, Exact};
 use darm_council::learning::Trace;
 use darm_council::roster::{Member, Plan, Rank};
 use darm_council::router::{self, Judgement, Panel, Route};
@@ -37,7 +39,7 @@ fn header(path: &str, verified: bool, calls: usize) -> String {
 async fn check<F, Fut>(
     turn: &Turn<'_>,
     answer: &str,
-    (panel, skills): (&Panel, &Skills),
+    (panel, skills, recalls): (&Panel, &Skills, u32),
     node: &SharedNode,
     deadline: Instant,
     spent: &mut Spent,
@@ -47,6 +49,10 @@ where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
+    // Arithmetic is checked by doing it.
+    if let Some(value) = exact::solve(turn.topic) {
+        return value.agrees(answer);
+    }
     let seed = lock(node).council.seed(turn.topic);
     let nonce: String = seed[..6].iter().map(|b| format!("{b:02x}")).collect();
     let question = council_turn::question_text(turn.request);
@@ -55,6 +61,7 @@ where
         checks: lock(node).config.council.router_checks,
         skills,
         kind: evidence::kind(turn.topic),
+        recalls,
     };
     let mut asked: Vec<(Member, Option<bool>)> = Vec::new();
     let mut stages = panel.stages().into_iter().peekable();
@@ -116,17 +123,21 @@ fn route_of(author: &str) -> RouteKey {
     }
 }
 
-/// The stored answer, as a completion.
-fn replay(turn: &Turn<'_>, stored: &Decision, spent: &Spent, node: &SharedNode) -> Routed {
-    let mut body = json!({
+fn completion(text: &str) -> Value {
+    json!({
         "object": "chat.completion",
         "created": now_ms() / 1_000,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": stored.answer},
+            "message": {"role": "assistant", "content": text},
             "finish_reason": "stop",
         }],
-    });
+    })
+}
+
+/// The stored answer, as a completion.
+fn replay(turn: &Turn<'_>, stored: &Decision, spent: &Spent, node: &SharedNode) -> Routed {
+    let mut body = completion(&stored.answer);
     if let Some(usage) = council_turn::total_usage(&spent.responses) {
         body["usage"] = usage;
     }
@@ -148,6 +159,54 @@ fn replay(turn: &Turn<'_>, stored: &Decision, spent: &Spent, node: &SharedNode) 
             header("recall", true, calls),
             id.to_hex()
         )),
+        replayed: true,
+        settled: None,
+    }
+}
+
+/// Nothing in the request asks for more than the value: no instructions to
+/// follow, no output format, no tools.
+fn plain(request: &Value) -> bool {
+    let absent = |key: &str| request.get(key).is_none_or(Value::is_null);
+    let instructed = |m: &Value| {
+        let role = m.get("role").and_then(Value::as_str);
+        !matches!(role, Some("user" | "assistant"))
+    };
+    let messages = request.get("messages").and_then(Value::as_array);
+    [
+        "response_format",
+        "tools",
+        "functions",
+        "n",
+        "logprobs",
+        "stop",
+    ]
+    .iter()
+    .all(|key| absent(key))
+        && messages.is_some_and(|all| !all.iter().any(instructed))
+}
+
+/// Answer arithmetic without a model.
+fn computed(turn: &Turn<'_>, value: Exact, node: &SharedNode) -> Routed {
+    let mut node = lock(node);
+    node.router.counters.exact += 1;
+    let (namespace, topic) = (turn.namespace, turn.topic);
+    node.router
+        .learn(namespace, topic, approach::EXACT, true, now_ms());
+    Routed {
+        route: RouteKey {
+            node: String::new(),
+            model: "exact".into(),
+        },
+        response: HostInferenceResponse {
+            status_code: 200,
+            body: completion(&value.to_string()),
+            served_by: None,
+        },
+        ok: true,
+        council: None,
+        router: Some(header("exact", true, 0)),
+        // Cheaper to compute again than to remember.
         replayed: true,
         settled: None,
     }
@@ -181,11 +240,23 @@ where
     spent.responses.push(response.clone());
     let (mut response, answer) = (response?, answer?);
     let passed = !cut_short(&response.body)
-        && check(turn, &answer, (panel, skills), node, deadline, spent, infer).await;
+        && check(
+            turn,
+            &answer,
+            (panel, skills, 0),
+            node,
+            deadline,
+            spent,
+            infer,
+        )
+        .await;
     let input = Trits::from_text(turn.topic);
     let mut node = lock(node);
     node.council.learned.escalation_taught(&input, !passed);
     node.council.save();
+    let (namespace, topic) = (turn.namespace, turn.topic);
+    node.router
+        .learn(namespace, topic, &author.family(), passed, now_ms());
     if !passed {
         return None;
     }
@@ -206,6 +277,7 @@ where
             escalated: false,
             parent: None,
             at_ms: now_ms(),
+            recalls: 0,
         },
     );
     let id = await_outcome(&mut node, turn, &answer, &author.key());
@@ -267,6 +339,13 @@ where
     let mut node = lock(node);
     node.router.counters.council += 1;
     let answer = assistant_text(&routed.response.body);
+    // A council that got its sums wrong is not worth remembering.
+    let wrong = exact::solve(&question)
+        .zip(answer.as_deref())
+        .is_some_and(|(value, answer)| !value.agrees(answer));
+    if wrong {
+        routed.settled = None;
+    }
     if let (Some(settled), Some(answer), false) =
         (routed.settled, answer, cut_short(&routed.response.body))
     {
@@ -286,6 +365,7 @@ where
                 escalated: settled.escalated,
                 parent: None,
                 at_ms: now_ms(),
+                recalls: 0,
             },
         );
     }
@@ -307,25 +387,30 @@ where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
+    if let Some(value) = exact::solve(turn.topic).filter(|_| plain(turn.request)) {
+        return Some(computed(&turn, value, node));
+    }
     let deadline = Instant::now() + council_turn::SHORTCUT_BUDGET;
     let (stored, route, skills) = {
         let node = lock(node);
         let settings = &node.config.council;
+        let (ttl, now) = (settings.router_ttl_ms, now_ms());
+        let stored = node.router.lookup(&key, ttl, now).cloned();
         let knows = Judgement {
             checks: settings.router_checks,
             skills: &node.router.skills,
             kind: evidence::kind(turn.topic),
+            recalls: stored.as_ref().map_or(0, |d| d.recalls),
         };
-        let stored = node
-            .router
-            .lookup(&key, settings.router_ttl_ms, now_ms())
-            .cloned();
         let route = match &stored {
             Some(decision) => router::recognized(&plan, &author_of(decision), knows),
             None => {
                 let input = Trits::from_text(turn.topic);
                 let doubted = node.council.learned.wants_escalation(&input);
-                router::judge(&plan, turn.topic, doubted, knows)
+                {
+                    let habit = node.router.habit(turn.namespace, turn.topic, ttl, now);
+                    router::judge(&plan, turn.topic, doubted, &habit, knows)
+                }
             }
         };
         (stored, route, node.router.skills.clone())
@@ -333,13 +418,21 @@ where
     let mut spent = Spent::default();
     match (route, stored) {
         (Route::Recall { panel }, Some(stored)) => {
-            let (answer, judges) = (&stored.answer, (&panel, &skills));
+            let (answer, judges) = (&stored.answer, (&panel, &skills, stored.recalls));
+            let way = stored.author_family();
             if check(&turn, answer, judges, node, deadline, &mut spent, infer).await {
+                let mut held = lock(node);
+                held.router.recalled(key, now_ms());
+                held.router
+                    .learn(turn.namespace, turn.topic, &way, true, now_ms());
+                drop(held);
                 return Some(replay(&turn, &stored, &spent, node));
             }
             let mut node = lock(node);
             node.router.counters.refused += 1;
             node.router.revoke(key, now_ms());
+            node.router
+                .learn(turn.namespace, turn.topic, &way, false, now_ms());
         }
         (Route::Solo { author, panel }, _) => {
             let kept = alone(

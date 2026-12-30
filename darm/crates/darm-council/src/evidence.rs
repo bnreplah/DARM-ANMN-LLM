@@ -26,6 +26,8 @@ const MAX_WEIGHT: f64 = 2.079_441_541_679_835_7;
 /// Above this, a record is halved so a changed model is re-learned.
 const MAX_TRIALS: u32 = 200;
 const MAX_MODELS: usize = 256;
+/// Evidence one more doubling of validated recalls adds; see [`familiarity`].
+const REHEARSAL: f64 = 0.3;
 /// Records for every kind of question together.
 pub const ANY: &str = "any";
 const KINDS: [&str; 4] = ["math", "code", "general", ANY];
@@ -43,11 +45,21 @@ pub fn kind(question: &str) -> &'static str {
     ];
     if code.iter().any(|c| lower.contains(c)) {
         "code"
-    } else if digits > 0 && sums.iter().any(|s| lower.contains(s)) {
+    } else if digits > 1 && ["how many", "how much"].iter().any(|q| lower.contains(q))
+        || digits > 0 && sums.iter().any(|s| lower.contains(s))
+    {
         "math"
     } else {
         "general"
     }
+}
+
+/// Evidence for a stored answer from having resurfaced and passed its check
+/// `recalls` times. Each repeat adds less, and all of them together at most
+/// half of `threshold`: the same judges repeating themselves is weak news, and
+/// asking often must not make a wrong answer true.
+pub fn familiarity(recalls: u32, threshold: f64) -> f64 {
+    (REHEARSAL * f64::from(recalls).ln_1p()).min(threshold / 2.0)
 }
 
 /// What one model has shown on one kind of question.

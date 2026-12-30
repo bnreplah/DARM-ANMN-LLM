@@ -8,6 +8,7 @@ fn decision(answer: &str, at_ms: u64) -> Decision {
         answer: answer.into(),
         author: "m@".into(),
         author_digest: None,
+        recalls: 0,
         path: Via::Solo,
         verified_by: vec!["big@".into()],
         calls: 2,
@@ -108,4 +109,32 @@ fn model_scores_persist_and_bad_ones_are_refused() {
     )
     .unwrap();
     assert!(RouterState::open(&path).is_err());
+}
+
+#[test]
+fn recalls_and_approaches_survive_restarts_and_feedback_undoes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decisions.jsonl");
+    let key = Hash32::digest("t", b"q");
+    let mut state = RouterState::open(&path).unwrap();
+    let stored = decision("answer", 10);
+    let (ns, question) = (stored.namespace.clone(), stored.question.clone());
+    let id = decision_id(&ns, &stored.answer);
+    state.record(key, stored);
+    state.recalled(key, 20);
+    state.recalled(key, 30);
+    state.learn(&ns, &question, "m", true, 30);
+    let mut state = RouterState::open(&path).unwrap();
+    let held = state.lookup(&key, 1_000, 40).unwrap();
+    assert_eq!((held.recalls, held.at_ms), (2, 10), "its age is unchanged");
+    state.compact().unwrap();
+    let mut state = RouterState::open(&path).unwrap();
+    assert_eq!(state.lookup(&key, 1_000, 40).unwrap().recalls, 2);
+    assert_eq!(
+        state.habit(&ns, &question, 1_000, 40),
+        Habit::Author("m".into())
+    );
+    state.disown(id, 50);
+    assert!(state.lookup(&key, 1_000, 60).is_none());
+    assert_eq!(state.habit(&ns, &question, 1_000, 60), Habit::None);
 }

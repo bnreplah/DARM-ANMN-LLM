@@ -213,7 +213,7 @@
     const r = state.council?.router;
     $('router-state').textContent = !r ? 'The running node is not reachable.'
       : `Running node: router ${r.enabled ? 'on' : 'off'}, ${r.remembered} answers stored. Since it started: `
-        + `${r.counters.recalled} reused, ${r.counters.solo} answered alone, ${r.counters.council} sent to the council, ${r.counters.refused} refused by verifiers.`;
+        + `${r.counters.exact} computed exactly, ${r.counters.recalled} reused, ${r.counters.solo} answered alone, ${r.counters.council} sent to the council, ${r.counters.refused} refused by verifiers.`;
     $('forget').disabled = !r?.remembered;
   };
 
