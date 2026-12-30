@@ -20,6 +20,7 @@ how-to; deeper reference lives in `docs/`.
 | [deploy-windows](deploy-windows/SKILL.md) | Install/launch mesh-llm on Windows (install.ps1 via `irm \| iex`, flavor selection CUDA/ROCm/Vulkan/CPU, contrib helper scripts, PowerShell gotchas) |
 | [mesh-join](mesh-join/SKILL.md) | Create/join/publish meshes: invite tokens, `--auto`, named meshes, client-only nodes, NAT/bind issues, multi-node verification |
 | [connect-agents](connect-agents/SKILL.md) | Point Goose/Claude Code/OpenCode/Pi or any OpenAI client at a running mesh; tool-call validation; blackboard |
+| [darm-farm](darm-farm/SKILL.md) | Build, run, verify and deploy a DARM-ANN-LLM farm (laptop, Compose/Podman, Kubernetes/k3s; each container its own signed identity) |
 
 Ground rules baked into all of these:
 
