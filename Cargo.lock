@@ -5330,6 +5330,8 @@ dependencies = [
  "http",
  "http-body-util",
  "httparse",
+ "hyper",
+ "hyper-util",
  "iroh",
  "iroh-relay",
  "libc",

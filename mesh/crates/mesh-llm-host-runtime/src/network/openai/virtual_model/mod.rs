@@ -8,6 +8,7 @@ use mesh_llm_plugin::{HostInferenceRequest, HostInferenceResponse};
 use mesh_llm_plugin::{VirtualModelCandidate, VirtualModelInvocation};
 use std::sync::Arc;
 
+mod abandonable_call;
 mod exchange_admission;
 mod progress;
 mod stream_adapters;
@@ -27,16 +28,11 @@ pub(crate) fn advertisable_routes(
 pub(crate) struct InferenceRpcBridge {
     api_port: u16,
     plugins: PluginManager,
-    client: reqwest::Client,
 }
 
 impl InferenceRpcBridge {
     pub(crate) fn new(api_port: u16, plugins: PluginManager) -> Self {
-        Self {
-            api_port,
-            plugins,
-            client: reqwest::Client::new(),
-        }
+        Self { api_port, plugins }
     }
 
     async fn infer(&self, params_json: &str) -> Result<RpcResult, proto::ErrorResponse> {
@@ -68,26 +64,19 @@ impl InferenceRpcBridge {
         let timeout = std::time::Duration::from_millis(
             request.timeout_ms.unwrap_or(60_000).clamp(1, 300_000),
         );
-        let mut request_builder = self
-            .client
-            .post(format!(
-                "http://127.0.0.1:{}/v1/chat/completions",
-                self.api_port
-            ))
-            .timeout(timeout)
-            .json(&request.request);
-        if let Some(target_node_id) = request.target_node_id {
-            request_builder =
-                request_builder.header(super::request_parse::MESH_TARGET_HEADER, target_node_id);
-        }
-        let response = request_builder.send().await.map_err(internal)?;
+        let body = serde_json::to_vec(&request.request).map_err(internal)?;
+        let call = abandonable_call::chat(self.api_port, request.target_node_id.as_deref(), body);
+        let response = tokio::time::timeout(timeout, call)
+            .await
+            .map_err(|_| internal("inference timed out"))?
+            .map_err(internal)?;
         let status_code = response.status().as_u16();
         let served_by = response
             .headers()
             .get("x-mesh-served-by")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let body = response.json().await.map_err(internal)?;
+        let body = serde_json::from_slice(response.body()).map_err(internal)?;
         let result = HostInferenceResponse {
             status_code,
             body,

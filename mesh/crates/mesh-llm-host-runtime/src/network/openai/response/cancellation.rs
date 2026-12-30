@@ -30,6 +30,7 @@
 //! dropped. That defect stays open pending a worker-side check.
 
 use super::common::RouteAttemptResult;
+use crate::network::openai::client_stream::ClientStream;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -47,6 +48,12 @@ impl CancelUpstream for tokio::io::DuplexStream {
 }
 
 impl CancelUpstream for TcpStream {
+    async fn cancel(&mut self) {
+        let _ = self.shutdown().await;
+    }
+}
+
+impl CancelUpstream for ClientStream {
     async fn cancel(&mut self) {
         let _ = self.shutdown().await;
     }
