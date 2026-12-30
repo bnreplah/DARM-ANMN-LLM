@@ -144,7 +144,7 @@ impl DarmNode {
         let votes = VoteLog::new(dir.join(format!("votes-{}.jsonl", chain_short)));
         let mut node = Self::assemble(config, identity, ledger, memory, now_ms)?;
         node.persisted_height = node.ledger.height();
-        node.council = CouncilState::open(&dir.join("council.json"))?;
+        node.council = CouncilState::open(&dir.join("council.json"));
         node.router = RouterState::open(&dir.join("decisions.jsonl"))?;
         node.block_log = Some(log);
         node.vote_log = Some(votes);
