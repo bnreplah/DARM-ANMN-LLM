@@ -51,7 +51,7 @@ fn a_child_is_added_verified_served_from_its_own_file_and_removed() {
 
     let mut reopened = Library::open(&home).unwrap();
     reopened.verify().unwrap();
-    let preset = reopened.preset();
+    let preset = reopened.preset(None, 4);
     assert!(
         preset.starts_with("[tiny]\n"),
         "no keys before the first section"
@@ -184,4 +184,29 @@ fn arranging_moves_children_and_places_mesh_models() {
     let bad = vec![seat("x", Rank::Reflex, "../up")];
     assert!(library.arrange(bad, Startup::default()).is_err());
     assert_eq!(library.manifest, saved, "a refused change changes nothing");
+}
+
+#[test]
+fn the_highest_rank_has_the_cores_to_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let gguf = dir.path().join("in.gguf");
+    std::fs::write(&gguf, b"GGUF rest").unwrap();
+    let mut library = Library::open(&dir.path().join("children")).unwrap();
+    let mut add = |name: &str, rank| {
+        let new = Child {
+            rank,
+            ..child(name)
+        };
+        library.add(new, &Source::Gguf(gguf.clone()), None).unwrap();
+    };
+    add("a", Rank::Reflex);
+    add("b", Rank::Deliberative);
+    let threads = |preset: &str| -> Vec<String> {
+        let lines = preset.lines().filter_map(|l| l.strip_prefix("threads = "));
+        lines.map(str::to_string).collect()
+    };
+    add("c", Rank::Consolidator);
+    assert_eq!(threads(&library.preset(None, 4)), ["2", "2", "4"]);
+    assert_eq!(threads(&library.preset(None, 1)), ["1", "1", "1"]);
+    assert_eq!(threads(&library.preset(Some(3), 4)), ["3", "3", "3"]);
 }

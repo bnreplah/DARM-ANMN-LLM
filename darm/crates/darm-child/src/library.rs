@@ -9,6 +9,7 @@
 
 use crate::staging;
 use darm_council::children::{Child, Manifest, Placement, Startup};
+use darm_council::roster::Rank;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -261,15 +262,26 @@ impl Library {
     }
 
     /// Settings for llama-server's router mode: one section per child.
-    pub fn preset(&self) -> String {
+    ///
+    /// Without a fixed number of threads the cores are divided between the
+    /// children of the lower ranks, which answer at the same time. The highest
+    /// rank is only consulted after them, so it has the cores to itself.
+    pub fn preset(&self, threads: Option<usize>, cores: usize) -> String {
+        let children = &self.manifest.children;
+        let top = children.iter().map(|c| c.rank).max();
+        let share = |rank: Rank| {
+            let beside = |c: &&Child| (Some(c.rank) == top) == (Some(rank) == top);
+            (cores / children.iter().filter(beside).count().max(1)).max(1)
+        };
         // Nothing may precede the first section: llama-server would turn it
         // into a model of its own, called "default".
         let mut out = String::new();
         for child in &self.manifest.children {
             out.push_str(&format!(
-                "[{}]\nmodel = {}\n",
+                "[{}]\nmodel = {}\nthreads = {}\n",
                 child.name,
-                self.model(&child.name).display()
+                self.model(&child.name).display(),
+                threads.unwrap_or_else(|| share(child.rank))
             ));
             if child.chat_template {
                 let path = self.template(&child.name);
@@ -290,8 +302,6 @@ impl Library {
     }
 
     /// The command that serves every child from one loopback endpoint.
-    /// By default the processor's cores are divided between the children:
-    /// members of a council answer at the same time.
     pub fn server(
         &self,
         llama_server: &Path,
@@ -303,18 +313,15 @@ impl Library {
         }
         self.verify()?;
         let children = self.manifest.children.len();
-        let threads = threads.unwrap_or_else(|| {
-            let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            (cores / children).max(1)
-        });
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let preset = self.dir.join("presets.ini");
-        write_atomic(&preset, self.preset().as_bytes())?;
+        write_atomic(&preset, self.preset(threads, cores).as_bytes())?;
         let mut command = Command::new(llama_server);
         // Loopback only: llama-server has no authentication of its own.
         command
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--models-max", &children.to_string()])
-            .args(["-t", &threads.to_string(), "-ngl", "0", "-c", "4096"])
+            .args(["-ngl", "0", "-c", "4096"])
             // By default each child keeps up to 8 GiB of past prompts in
             // memory. With several children that starves the machine: weights
             // are paged out, turns time out, and the kernel kills servers.

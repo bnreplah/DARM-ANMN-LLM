@@ -37,7 +37,7 @@ enum Action {
         llama_server: PathBuf,
         #[arg(long, default_value_t = 8791)]
         port: u16,
-        /// Threads per child (default: the cores divided by the children).
+        /// Threads per child (default: the cores divided within a tier).
         #[arg(long)]
         threads: Option<usize>,
     },

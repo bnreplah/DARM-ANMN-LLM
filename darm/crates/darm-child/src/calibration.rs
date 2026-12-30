@@ -23,7 +23,8 @@ use tokio::task::JoinSet;
 
 pub const MAX_MODELS: usize = 8;
 pub const MAX_EXAMPLES: usize = 400;
-const ANSWER_TOKENS: u32 = 96;
+/// Room to work a problem out; a cut-off answer counts as wrong.
+const ANSWER_TOKENS: u32 = 200;
 /// Right and wrong answers judged alike before a judge is left out.
 const ENOUGH: usize = 10;
 
@@ -104,22 +105,31 @@ struct Judged {
     verdicts: Vec<(usize, Option<bool>)>,
 }
 
-/// Run one job per model at the same time; results in the models' order.
+/// Run one job per model, a tier's worth at the same time; results in the
+/// models' order. The top tier (`last`) waits for the others, as it does in a
+/// council, so that it does not fight them for the processor.
 /// Dropping the future stops the jobs.
-async fn each<T, Fut>(models: &[String], job: impl Fn(String) -> Fut) -> Vec<Option<T>>
+async fn each<T, Fut>(
+    models: &[String],
+    last: &[String],
+    job: impl Fn(String) -> Fut,
+) -> Vec<Option<T>>
 where
     T: Send + 'static,
     Fut: Future<Output = T> + Send + 'static,
 {
-    let mut jobs = JoinSet::new();
-    for (index, model) in models.iter().enumerate() {
-        let job = job(model.clone());
-        jobs.spawn(async move { (index, job.await) });
-    }
     let mut results: Vec<Option<T>> = models.iter().map(|_| None).collect();
-    while let Some(done) = jobs.join_next().await {
-        if let Ok((index, result)) = done {
-            results[index] = Some(result);
+    for top in [false, true] {
+        let mut jobs = JoinSet::new();
+        let tier = models.iter().enumerate();
+        for (index, model) in tier.filter(|(_, m)| last.contains(m) == top) {
+            let job = job(model.clone());
+            jobs.spawn(async move { (index, job.await) });
+        }
+        while let Some(done) = jobs.join_next().await {
+            if let Ok((index, result)) = done {
+                results[index] = Some(result);
+            }
         }
     }
     results
@@ -130,12 +140,12 @@ where
 /// in `silent` are not asked.
 async fn examine(
     node: &Node,
-    models: &[String],
+    (models, last): (&[String], &[String]),
     silent: &[String],
     question: &str,
     accept: &[String],
 ) -> Vec<Judged> {
-    let answers = each(models, |model| {
+    let answers = each(models, last, |model| {
         let (node, question) = (node.clone(), question.to_string());
         async move { node.chat(&model, None, &question, ANSWER_TOKENS).await }
     })
@@ -165,7 +175,7 @@ async fn examine(
             })
             .collect(),
     );
-    let verdicts = each(models, |judge| {
+    let verdicts = each(models, last, |judge| {
         let (node, sheets) = (node.clone(), Arc::clone(&sheets));
         let families = Arc::clone(&families);
         let asked = !silent.contains(&judge);
@@ -384,11 +394,14 @@ pub async fn run(
     progress: Shared,
 ) {
     let total = examples.len();
+    let top = models.iter().map(|m| ranks(m)).max();
+    let mut last = models.clone();
+    last.retain(|m| Some(ranks(m)) == top);
     let mut judged: Vec<Judged> = Vec::new();
     for (index, example) in examples.iter().enumerate() {
         let mut found = examine(
             &node,
-            &models,
+            (&models, &last),
             &silent(&models, &judged),
             &example.prompt,
             &example.accept,
