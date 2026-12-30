@@ -38,11 +38,13 @@ fn options_are_parsed_and_stripped() {
     assert_eq!(
         options,
         TurnOptions {
+            router: true,
             recall: true,
             remember: false,
             namespace: "team".into(),
             top_k: 2,
             tier: None,
+            council: None,
         }
     );
     assert!(
@@ -117,7 +119,8 @@ fn memory_block_goes_after_operator_system_prompt() {
         .iter()
         .map(|m| m["content"].as_str().unwrap_or("[parts]").to_string())
         .collect();
-    assert_eq!(roles, ["operator", "MEM", "[parts]"]);
+    // One system message: some chat templates refuse two in a row.
+    assert_eq!(roles, ["operator\n\nMEM", "[parts]"]);
     assert_eq!(last_user_text(&request).as_deref(), Some("hi"));
 }
 

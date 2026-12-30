@@ -5,6 +5,7 @@
 //! explicitly trusted, nothing is gossiped on a public mesh without an
 //! explicit opt-in, and replication is never proposed automatically.
 
+use crate::council_config::CouncilSettings;
 use darm_compute::{ContributionPolicy, Device, FormFactor, Threshold, WorkloadKind};
 use darm_core::ledger::Feature;
 use darm_core::{DarmError, NodeId, Result};
@@ -161,6 +162,8 @@ pub struct DarmConfig {
     pub assumed_p_node: f64,
     /// Context, vector, cortex and orchestration (`DARM_CTX*`, `DARM_ORCH*`).
     pub fabric: FabricConfig,
+    /// Multi-model deliberation (`DARM_COUNCIL*`). Off by default.
+    pub council: CouncilSettings,
 }
 
 impl Default for DarmConfig {
@@ -196,6 +199,7 @@ impl Default for DarmConfig {
             admission_threshold: Threshold::TWO_THIRDS,
             assumed_p_node: 0.01,
             fabric: FabricConfig::default(),
+            council: CouncilSettings::default(),
         }
     }
 }
@@ -586,6 +590,7 @@ impl DarmConfig {
             },
             assumed_p_node: number("DARM_ASSUMED_P_NODE", defaults.assumed_p_node).clamp(1e-9, 0.5),
             fabric: FabricConfig::from_env()?,
+            council: CouncilSettings::from_lookup(&|key| std::env::var(key).ok())?,
         })
     }
 }

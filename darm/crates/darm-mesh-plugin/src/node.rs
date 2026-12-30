@@ -4,6 +4,8 @@
 
 use crate::compute::ComputeState;
 use crate::config::{DarmConfig, SessionMode};
+use crate::council_state::CouncilState;
+use crate::router_state::RouterState;
 use crate::sessions::Sessions;
 use crate::wire::{MAX_BLOCKS_PER_SYNC, MAX_MEMORIES_PER_PUSH, Outbound, Wire};
 use darm_core::ledger::{
@@ -110,6 +112,8 @@ pub struct DarmNode {
     /// started.
     round_timer: Option<((u64, u32, Step), u64)>,
     pub compute: ComputeState,
+    pub council: CouncilState,
+    pub router: RouterState,
     pub sessions: Sessions,
     registration_submitted: bool,
     pq_bind_submitted: bool,
@@ -140,6 +144,8 @@ impl DarmNode {
         let votes = VoteLog::new(dir.join(format!("votes-{}.jsonl", chain_short)));
         let mut node = Self::assemble(config, identity, ledger, memory, now_ms)?;
         node.persisted_height = node.ledger.height();
+        node.council = CouncilState::open(&dir.join("council.json"))?;
+        node.router = RouterState::open(&dir.join("decisions.jsonl"))?;
         node.block_log = Some(log);
         node.vote_log = Some(votes);
         node.start_consensus()?;
@@ -207,6 +213,8 @@ impl DarmNode {
             vote_log: None,
             round_timer: None,
             compute,
+            council: CouncilState::default(),
+            router: RouterState::default(),
             sessions,
             registration_submitted: false,
             pq_bind_submitted: false,
@@ -680,12 +688,25 @@ impl DarmNode {
                 Err(error) => tracing::debug!(%error, "darm tick step failed"),
             }
         }
+        out.append(&mut self.advance_round(now_ms));
+        if !self.locking() {
+            out.append(&mut self.vote_for_held_candidate());
+        }
+        out.append(&mut self.rebroadcast_stalled_entries(now_ms));
+        out.append(&mut self.adaptive_tick(now_ms));
+        out.extend(self.announce_memory(now_ms));
+        self.finalize(out, now_ms)
+    }
+
+    /// Change rounds when the current one has had its time.
+    fn advance_round(&mut self, now_ms: u64) -> Vec<Outbound> {
         if self.locking() {
-            match self.tick_round_timer(now_ms) {
-                Ok(mut messages) => out.append(&mut messages),
-                Err(error) => tracing::debug!(%error, "darm round timer failed"),
-            }
-        } else if !self.quorum_reachable() {
+            return self.tick_round_timer(now_ms).unwrap_or_else(|error| {
+                tracing::debug!(%error, "darm round timer failed");
+                Vec::new()
+            });
+        }
+        if !self.quorum_reachable() {
             // Rounds only count time a quorum could have acted in.
             self.last_progress_ms = now_ms;
         } else if self.ledger.pending_len() > 0
@@ -695,24 +716,21 @@ impl DarmNode {
             self.round = self.round.saturating_add(1);
             self.last_progress_ms = now_ms;
         }
-        if !self.locking() {
-            out.append(&mut self.vote_for_held_candidate());
-        }
-        out.append(&mut self.rebroadcast_stalled_entries(now_ms));
-        out.append(&mut self.adaptive_tick(now_ms));
+        Vec::new()
+    }
+
+    fn announce_memory(&mut self, now_ms: u64) -> Option<Outbound> {
         let tuning = self.sessions.local_tuning();
-        if self.memory_gossip()
-            && tuning.announce
-            && now_ms.saturating_sub(self.last_announce_ms)
-                >= ANNOUNCE_INTERVAL_MS.saturating_mul(tuning.interval_factor)
+        let interval = ANNOUNCE_INTERVAL_MS.saturating_mul(tuning.interval_factor);
+        if !self.memory_gossip()
+            || !tuning.announce
+            || now_ms.saturating_sub(self.last_announce_ms) < interval
         {
-            self.last_announce_ms = now_ms;
-            let ids = self.memory.inventory(crate::wire::MAX_IDS);
-            if !ids.is_empty() {
-                out.push(Outbound::broadcast(Wire::MemoryAnnounce { ids }));
-            }
+            return None;
         }
-        self.finalize(out, now_ms)
+        self.last_announce_ms = now_ms;
+        let ids = self.memory.inventory(crate::wire::MAX_IDS);
+        (!ids.is_empty()).then(|| Outbound::broadcast(Wire::MemoryAnnounce { ids }))
     }
 
     /// Offer pending entries again while a height is stuck (both consensus

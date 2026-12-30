@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>DARM studio</title>
+<link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+<header>
+  <h1>DARM studio</h1>
+  <nav>
+    <button id="tab-fabric" aria-pressed="true">Fabric</button>
+    <button id="tab-train" aria-pressed="false">Train</button>
+  </nav>
+  <ul id="status" aria-live="polite"></ul>
+</header>
+<p id="notice" role="alert" hidden></p>
+
+<main id="fabric">
+  <section id="lanes" aria-label="Where each model sits"></section>
+  <div class="bar" id="savebar" hidden>
+    <span>You have unsaved changes.</span>
+    <button id="discard">Discard</button>
+    <button id="save" class="main">Save fabric</button>
+  </div>
+  <div class="columns">
+    <section>
+      <h2>Add a child model</h2>
+      <form id="add">
+        <label>Model <select id="add-import"></select></label>
+        <p class="hint" id="add-hint"></p>
+        <label>Name <input id="add-name" required pattern="[a-z0-9][a-z0-9._\-]*" maxlength="64" placeholder="qwen2.5-0.5b"></label>
+        <label>Tier <select id="add-rank"></select></label>
+        <label>Group <input id="add-group" placeholder="code/rust"></label>
+        <details>
+          <summary>Checksum, chat template, repetition</summary>
+          <label>Expected SHA-256 of the GGUF file <input id="add-sha" pattern="[0-9a-fA-F]{64}"></label>
+          <label>Chat template (Jinja) <textarea id="add-template" rows="3"></textarea></label>
+          <label>Repetition penalty <input id="add-penalty" type="number" min="1" max="2" step="0.01" placeholder="1.15"></label>
+        </details>
+        <button class="main">Add model</button>
+        <p id="job" class="hint" aria-live="polite"></p>
+      </form>
+    </section>
+    <section>
+      <h2>How the council starts</h2>
+      <div id="startup"></div>
+      <h2>Decision router</h2>
+      <p>Repeat questions have their stored answer checked instead of convening the council again. A model never checks its own answer, on any machine.</p>
+      <div id="router"></div>
+      <p class="hint" id="router-need"></p>
+      <p class="hint">After calibration (Train tab), models of any size may verify, each weighed by what it proved.</p>
+      <p class="hint">Small models approve wrong answers. Let only models you trust to judge sit in the middle and upper tiers.</p>
+      <p id="router-state"></p>
+      <button id="forget" type="button">Forget stored answers</button>
+    </section>
+  </div>
+  <section>
+    <h2>Run it</h2>
+    <p id="serving"></p>
+    <button id="serve"></button>
+    <p>Start the node with this fabric:</p>
+    <pre id="command"></pre>
+  </section>
+</main>
+
+<main id="train" hidden>
+  <div class="columns">
+    <section>
+      <h2>Questions with known answers</h2>
+      <p>One per line: the question, a tab or <code>=&gt;</code>, then the answer. Separate alternatives with <code>|</code>.</p>
+      <textarea id="examples" rows="14" spellcheck="false" aria-label="Training questions"></textarea>
+      <p class="hint" id="count"></p>
+      <label>Rounds <input id="rounds" type="number" min="1" max="10" value="2"></label>
+      <button id="start" class="main">Start training</button>
+      <button id="stop">Stop</button>
+      <h2>Calibrate the verifiers</h2>
+      <p class="hint">Every model answers these questions and judges the others&#39; answers. The router then weighs each model&#39;s yes and no by what it proved, per kind of question, so several weak judges can add up. Use answers you are sure of: whoever chooses them chooses whom the router believes.</p>
+      <button id="calibrate">Calibrate</button>
+      <button id="calibrate-stop">Stop</button>
+      <p class="hint">Training teaches the council which model to trust on which question, and when to ask the upper tier. It does not change the models' own weights. From 8 questions up, every fourth is only used to measure.</p>
+    </section>
+    <section>
+      <h2 id="train-title">Results</h2>
+      <div id="rounds-out"></div>
+      <h3>What the council has learned</h3>
+      <div id="trust"></div>
+    </section>
+  </div>
+  <section id="calibration" hidden>
+    <h2 id="calibration-title"></h2>
+    <div id="calibration-out"></div>
+  </section>
+  <section>
+    <h2>Latest answers</h2>
+    <ol id="recent"></ol>
+  </section>
+</main>
+<script src="/studio.js"></script>
+</body>
+</html>

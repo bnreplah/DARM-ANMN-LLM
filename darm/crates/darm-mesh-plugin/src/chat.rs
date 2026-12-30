@@ -13,9 +13,15 @@
 //! Callers can steer a turn with an optional `darm` object in the request,
 //! which is removed before the request reaches any concrete model:
 //! `{"darm": {"recall": true, "remember": true, "namespace": "team-a", "top_k": 5, "tier": "tiny"}}`.
+//!
+//! When the operator enables it (`DARM_COUNCIL`), step 2 can be a council
+//! of several models instead of one route (see [`crate::council_turn`]).
 
+use crate::council_turn;
 use crate::ctx_runtime::{SharedCtx, lock_ctx};
 use crate::node::DarmNode;
+use crate::router_state::query_key;
+use crate::router_turn;
 use crate::wire::Outbound;
 use darm_core::time::now_ms;
 use darm_memory::render_context;
@@ -71,6 +77,10 @@ pub struct TurnOptions {
     pub namespace: String,
     pub top_k: usize,
     pub tier: Option<Tier>,
+    /// Ask for (or refuse) a council; `None` leaves it to the operator.
+    pub council: Option<bool>,
+    /// `false` asks the decision router for a fresh council.
+    pub router: bool,
 }
 
 /// Remove and parse the `darm` request extension.
@@ -116,7 +126,14 @@ pub fn take_options(
         }
         Some(_) => return Err("darm.tier must be a string".into()),
     };
+    let council = match extension.get("council") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err("darm.council must be a boolean".into()),
+    };
     Ok(TurnOptions {
+        council,
+        router: get_bool("router", true)?,
         recall: get_bool("recall", true)?,
         remember: get_bool("remember", remember_default)?,
         namespace,
@@ -125,7 +142,7 @@ pub fn take_options(
     })
 }
 
-fn content_text(content: &Value) -> Option<String> {
+pub(crate) fn content_text(content: &Value) -> Option<String> {
     match content {
         Value::String(text) => Some(text.clone()),
         Value::Array(parts) => {
@@ -166,8 +183,24 @@ fn previous_assistant_text(request: &Value) -> Option<String> {
         .and_then(content_text)
 }
 
-/// Insert the memory block after any leading system messages so the
-/// operator's own system prompt keeps precedence.
+/// Add `text` to `message` if that is plain text from `role`. Some chat
+/// templates (Gemma, Mistral) refuse two messages in a row from one role, so
+/// added text joins its neighbour instead of following it.
+fn joined(message: Option<&mut Value>, role: &str, text: &str) -> bool {
+    let Some(message) = message.filter(|m| m.get("role").and_then(Value::as_str) == Some(role))
+    else {
+        return false;
+    };
+    let Some(before) = message.get("content").and_then(Value::as_str) else {
+        return false;
+    };
+    message["content"] = json!(format!("{before}\n\n{text}"));
+    true
+}
+
+/// Put the memory block after any leading system messages so the operator's
+/// own system prompt keeps precedence. The block carries its own warning and
+/// markers, so it stays distinct inside the operator's message.
 pub fn inject_memory(request: &mut Value, context: String) {
     let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
@@ -176,16 +209,29 @@ pub fn inject_memory(request: &mut Value, context: String) {
         .iter()
         .take_while(|m| m.get("role").and_then(Value::as_str) == Some("system"))
         .count();
-    messages.insert(position, json!({"role": "system", "content": context}));
+    let operator = position.checked_sub(1).and_then(|i| messages.get_mut(i));
+    if !joined(operator, "system", &context) {
+        messages.insert(position, json!({"role": "system", "content": context}));
+    }
 }
 
-fn assistant_text(body: &Value) -> Option<String> {
+/// Add an instruction as the user's last word.
+pub(crate) fn append_user(request: &mut Value, text: &str) {
+    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if !joined(messages.last_mut(), "user", text) {
+        messages.push(json!({"role": "user", "content": text}));
+    }
+}
+
+pub(crate) fn assistant_text(body: &Value) -> Option<String> {
     body.pointer("/choices/0/message/content")
         .and_then(content_text)
         .filter(|text| !text.trim().is_empty())
 }
 
-fn contains_any_key(value: &Value, keys: &[&str]) -> bool {
+pub(crate) fn contains_any_key(value: &Value, keys: &[&str]) -> bool {
     match value {
         Value::Object(object) => object
             .iter()
@@ -228,7 +274,7 @@ fn eligible(
     pool
 }
 
-fn route_key(candidate: &VirtualModelCandidate) -> RouteKey {
+pub(crate) fn route_key(candidate: &VirtualModelCandidate) -> RouteKey {
     RouteKey {
         node: candidate.target_node_id.clone().unwrap_or_default(),
         model: candidate.model_id.clone(),
@@ -246,7 +292,7 @@ pub fn error_response(status_code: u16, message: &str) -> VirtualModelResponse {
 
 type SharedNode = Arc<Mutex<DarmNode>>;
 
-fn lock(node: &SharedNode) -> std::sync::MutexGuard<'_, DarmNode> {
+pub(crate) fn lock(node: &SharedNode) -> std::sync::MutexGuard<'_, DarmNode> {
     node.lock().expect("darm node lock")
 }
 
@@ -258,10 +304,18 @@ struct Prepared {
 }
 
 /// A route that produced a final (non-retryable) response.
-struct Routed {
-    route: RouteKey,
-    response: HostInferenceResponse,
-    ok: bool,
+pub(crate) struct Routed {
+    pub(crate) route: RouteKey,
+    pub(crate) response: HostInferenceResponse,
+    pub(crate) ok: bool,
+    /// `x-darm-council` header value when a council produced the answer.
+    pub(crate) council: Option<String>,
+    /// `x-darm-router` header value when the decision router chose the path.
+    pub(crate) router: Option<String>,
+    /// A stored answer, already remembered when it was first given.
+    pub(crate) replayed: bool,
+    /// Set by a council that reached a clear decision.
+    pub(crate) settled: Option<council_turn::Settled>,
 }
 
 /// Validate the request and strip the `darm` and `stream` fields.
@@ -399,6 +453,10 @@ where
             route,
             response,
             ok,
+            council: None,
+            router: None,
+            replayed: false,
+            settled: None,
         });
     }
     Err(last_failure)
@@ -416,6 +474,10 @@ fn learn(
         route,
         response,
         ok,
+        council,
+        router,
+        replayed,
+        settled: _,
     } = routed;
     let mut node = lock(node);
     let mut headers = vec![
@@ -423,6 +485,12 @@ fn learn(
         ("x-darm-route".to_string(), route.model.clone()),
         ("x-darm-node".to_string(), node.node_id().short()),
     ];
+    if let Some(council) = council {
+        headers.push(("x-darm-council".into(), council));
+    }
+    if let Some(router) = router {
+        headers.push(("x-darm-router".into(), router));
+    }
     if let Some(served_by) = &response.served_by {
         headers.push(("x-mesh-served-by".into(), served_by.clone()));
     }
@@ -433,6 +501,7 @@ fn learn(
     }
     if ok
         && options.remember
+        && !replayed
         && let (Some(user), Some(answer)) = (query, assistant_text(&response.body))
     {
         match node.remember_exchange(user, &answer, &route.model, &options.namespace, now_ms()) {
@@ -674,6 +743,12 @@ where
     // The query (and what gets remembered) is the user's text as written:
     // references, never their expansion.
     let query = last_user_text(&invocation.request);
+    // The new message is also a reaction to any council answer before it.
+    if let (Some(previous), Some(follow_up)) =
+        (previous_assistant_text(&invocation.request), &query)
+    {
+        council_turn::follow_up(&node, &prepared.options.namespace, &previous, follow_up);
+    }
     let mut candidates = std::mem::take(&mut invocation.candidates);
     let mut ctx_header = None;
     if !ctx_opts.namespaces.is_empty() {
@@ -694,6 +769,11 @@ where
             Err(response) => return (response, Vec::new()),
         }
     }
+    // Hashed before recalled memories are added, which differ turn to turn.
+    // Requests with expanded context are never stored or replayed.
+    let routable =
+        prepared.options.router && ctx_header.is_none() && lock(&node).config.council.router;
+    let key = routable.then(|| query_key(&prepared.options.namespace, &invocation.request));
     let recalled = recall_into(&mut invocation.request, query.as_deref(), &node, &prepared);
     let candidates = eligible(&invocation.request, candidates, prepared.options.tier);
     if candidates.is_empty() {
@@ -702,9 +782,35 @@ where
             Vec::new(),
         );
     }
+    let council = match council_turn::seats(
+        &invocation.request,
+        &candidates,
+        &node,
+        &prepared.options,
+        query.as_deref(),
+    ) {
+        Ok(plan) => plan,
+        Err(response) => return (response, Vec::new()),
+    };
     let order = rank(&node, &candidates);
     lock(&node).begin_request();
-    let routed = route_turn(&invocation.request, order, &node, &mut infer).await;
+    let mut deliberated = None;
+    if let Some(plan) = council {
+        let turn = council_turn::Turn {
+            request: &invocation.request,
+            topic: query.as_deref().unwrap_or_default(),
+            namespace: &prepared.options.namespace,
+        };
+        deliberated = match key {
+            Some(key) => router_turn::run(turn, key, plan, &node, &mut infer).await,
+            None => council_turn::run(turn, plan, &node, &mut infer).await,
+        };
+    }
+    // A council that produced nothing falls back to a single route.
+    let routed = match deliberated {
+        Some(routed) => Ok(routed),
+        None => route_turn(&invocation.request, order, &node, &mut infer).await,
+    };
     {
         let mut guard = lock(&node);
         guard.end_request();

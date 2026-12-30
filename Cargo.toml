@@ -89,6 +89,8 @@ members = [
     "darm/crates/darm-context",
     "darm/crates/darm-cortex",
     "darm/crates/darm-orchestrator",
+    "darm/crates/darm-council",
+    "darm/crates/darm-child",
     "tools/trajectory-reader",
 ]
 default-members = [

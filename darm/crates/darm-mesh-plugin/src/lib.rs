@@ -31,6 +31,10 @@ pub mod compute;
 pub mod compute_ops;
 pub mod config;
 pub mod cortex_ops;
+pub mod council_config;
+pub mod council_ops;
+pub mod council_state;
+pub mod council_turn;
 pub mod ctx_glue;
 pub mod ctx_ops;
 pub mod ctx_runtime;
@@ -40,6 +44,8 @@ pub mod governance_ops;
 pub mod node;
 pub mod ops;
 pub mod orch_ops;
+mod router_state;
+mod router_turn;
 pub mod sessions;
 pub mod vector_ops;
 pub mod wire;
@@ -52,7 +58,8 @@ use mesh_llm_plugin::proto::mesh_event::Kind as MeshEventKind;
 use mesh_llm_plugin::{
     MeshVisibility, PluginContext, PluginMetadata, PluginRuntime, SimplePlugin,
     VirtualModelInvocation, VirtualModelRouter, mesh_channel, mesh_event_peer_up,
-    operation_with_schema, plugin_server_info, structured_tool_result, virtual_model,
+    openai_http_inference_endpoint, operation_with_schema, plugin_server_info,
+    structured_tool_result, virtual_model,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +67,8 @@ use std::time::Duration;
 
 pub const PLUGIN_ID: &str = "darm";
 pub const HANDLER: &str = "chat";
+/// Inference endpoint that serves the child models nested in `darm`.
+pub const CHILDREN_ENDPOINT: &str = "darm-children";
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 
 pub const PROGRESS_LINES: [&str; 4] = [
@@ -235,6 +244,11 @@ pub fn plugin(node: SharedNode) -> SimplePlugin {
     plugin_with_fabric(node, None)
 }
 
+fn children_url(node: &SharedNode) -> Option<String> {
+    let node = node.lock().expect("darm node lock");
+    node.config.council.children_url.clone()
+}
+
 /// The plugin, with the context fabric when `ctx` is given.
 pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>) -> SimplePlugin {
     let fabric = ctx.as_ref().map(|c| ctx_glue::Fabric::shared(&node, c));
@@ -256,6 +270,9 @@ pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>)
         )
         .item(mesh_channel(CHANNEL))
         .item(mesh_event_peer_up());
+    if let Some(url) = children_url(&node) {
+        manifest = manifest.item(openai_http_inference_endpoint(CHILDREN_ENDPOINT, url));
+    }
     for entry in ops::manifest_entries() {
         manifest = manifest.item(entry);
     }

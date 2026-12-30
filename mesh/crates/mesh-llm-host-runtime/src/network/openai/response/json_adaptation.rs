@@ -4,7 +4,7 @@ use super::common::{
     retryable_quality_result,
 };
 use super::probe::{
-    ResponseBodyReadLimits, ResponseProbe, append_capsule_nonce_headers,
+    ParsedResponseHeaders, ResponseBodyReadLimits, ResponseProbe, append_capsule_nonce_headers,
     append_mesh_served_by_header, read_transformed_response_body, try_parse_response_headers,
 };
 use super::relay::relay_error_response;
@@ -68,6 +68,40 @@ pub(in crate::network::openai::response) async fn relay_translated_messages_json
     .await
 }
 
+/// The whole response body, with any chunked framing removed. The relays below
+/// send it on with their own `Content-Length`, so framing left in would become
+/// part of the JSON the client sees.
+async fn read_unframed_body<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buffered: &mut Vec<u8>,
+    parsed: &ParsedResponseHeaders,
+) -> Result<Vec<u8>> {
+    if !parsed.chunked {
+        let body_end = read_transformed_response_body(
+            reader,
+            buffered,
+            parsed.header_end,
+            parsed.content_length,
+            TRANSFORMED_RESPONSE_READ_LIMITS,
+        )
+        .await?;
+        return Ok(buffered[parsed.header_end..body_end].to_vec());
+    }
+    let framed = buffered[parsed.header_end..].to_vec();
+    let mut framed = super::body_reader::BodyReader::new(reader, framed, true, None);
+    let mut body = Vec::new();
+    while let Some(bytes) =
+        tokio::time::timeout(TRANSFORMED_RESPONSE_READ_LIMITS.idle_timeout, framed.next()).await??
+    {
+        if body.len().saturating_add(bytes.len()) > TRANSFORMED_RESPONSE_READ_LIMITS.max_body_bytes
+        {
+            return Err(anyhow!("upstream response exceeds body limit"));
+        }
+        body.extend(bytes);
+    }
+    Ok(body)
+}
+
 pub(in crate::network::openai::response) async fn relay_translated_json<R: AsyncRead + Unpin>(
     tcp_stream: &mut ClientStream,
     reader: &mut R,
@@ -88,39 +122,8 @@ pub(in crate::network::openai::response) async fn relay_translated_json<R: Async
     let mut buffered = probe.buffered;
     let parsed = try_parse_response_headers(&buffered)?
         .ok_or_else(|| anyhow!("incomplete HTTP response"))?;
-    let decoded;
-    let body = if parsed.chunked {
-        let mut framed = super::body_reader::BodyReader::new(
-            reader,
-            buffered[parsed.header_end..].to_vec(),
-            true,
-            None,
-        );
-        let mut output = Vec::new();
-        while let Some(bytes) =
-            tokio::time::timeout(TRANSFORMED_RESPONSE_READ_LIMITS.idle_timeout, framed.next())
-                .await??
-        {
-            if output.len().saturating_add(bytes.len())
-                > TRANSFORMED_RESPONSE_READ_LIMITS.max_body_bytes
-            {
-                return Err(anyhow!("upstream response exceeds body limit"));
-            }
-            output.extend(bytes);
-        }
-        decoded = output;
-        decoded.as_slice()
-    } else {
-        let body_end = read_transformed_response_body(
-            reader,
-            &mut buffered,
-            parsed.header_end,
-            parsed.content_length,
-            TRANSFORMED_RESPONSE_READ_LIMITS,
-        )
-        .await?;
-        &buffered[parsed.header_end..body_end]
-    };
+    let body = read_unframed_body(reader, &mut buffered, &parsed).await?;
+    let body = body.as_slice();
     if let Some(result) = retryable_quality_result(body, retry_policy) {
         return Ok(result);
     }
@@ -201,17 +204,8 @@ pub(in crate::network::openai::response) async fn relay_normalized_chat_completi
     let mut buffered = probe.buffered;
     let parsed = try_parse_response_headers(&buffered)?
         .ok_or_else(|| anyhow!("incomplete HTTP response"))?;
-    let body_end = read_transformed_response_body(
-        reader,
-        &mut buffered,
-        parsed.header_end,
-        parsed.content_length,
-        TRANSFORMED_RESPONSE_READ_LIMITS,
-    )
-    .await?;
-    let body = &buffered[parsed.header_end..body_end];
-    let normalized_body =
-        normalize_chat_completion_json_body(body).unwrap_or_else(|| body.to_vec());
+    let body = read_unframed_body(reader, &mut buffered, &parsed).await?;
+    let normalized_body = normalize_chat_completion_json_body(&body).unwrap_or(body);
     if let Some(result) = retryable_quality_result(&normalized_body, retry_policy) {
         return Ok(result);
     }
@@ -380,6 +374,55 @@ mod tests {
             parsed["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
             "lookup_fixture_fact"
         );
+    }
+
+    /// llama-server answers with chunked framing; the client gets plain JSON.
+    #[tokio::test]
+    async fn relay_normalized_chat_completion_json_removes_chunked_framing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let body = br#"{"id":"a","object":"chat.completion","created":1,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let (first, rest) = body.split_at(40);
+        let mut wire = format!("{:x}\r\n", first.len()).into_bytes();
+        wire.extend_from_slice(first);
+        wire.extend_from_slice(format!("\r\n{:x}\r\n", rest.len()).as_bytes());
+        wire.extend_from_slice(rest);
+        wire.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let (mut upstream_writer, mut upstream_reader) = tokio::io::duplex(64 * 1024);
+        upstream_writer.write_all(&wire).await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (client_socket, _) = listener.accept().await.unwrap();
+            let mut client_socket: ClientStream = client_socket.into();
+            let probe = ResponseProbe {
+                buffered: header.as_bytes().to_vec(),
+                header_end: header.len(),
+                status_code: 200,
+                retryable_context_overflow: false,
+            };
+            relay_normalized_chat_completion_json(
+                &mut client_socket,
+                &mut upstream_reader,
+                probe,
+                ResponseRetryPolicy::next_target_available(false),
+                None,
+                OpenAiRouteObserver::default(),
+            )
+            .await
+            .expect("relay")
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut output = Vec::new();
+        client.read_to_end(&mut output).await.unwrap();
+        server_task.await.unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let (head, sent) = output.split_once("\r\n\r\n").unwrap();
+        assert!(!head.to_lowercase().contains("transfer-encoding"));
+        let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(sent["choices"][0]["message"]["content"], "hi");
     }
 
     #[tokio::test]
