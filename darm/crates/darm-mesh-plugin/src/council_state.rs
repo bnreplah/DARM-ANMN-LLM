@@ -2,8 +2,9 @@
 //! outcome.
 //!
 //! The learned state is local: it is never gossiped, so a peer cannot vote
-//! its own reputation up. It is stored owner-readable only, and a file that
-//! is oversized or out of bounds stops startup instead of being trusted.
+//! its own reputation up. It is stored owner-readable only. A file that is
+//! oversized, unparsable or out of bounds is never trusted: it is set aside
+//! and the council starts fresh.
 
 use crate::auto_outcome::{FOLLOW_UP_WINDOW_MS, rejects};
 use darm_core::{DarmError, Hash32, Result};
@@ -85,6 +86,28 @@ pub(crate) fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// The learned state at `path`, or `None` when there is no file yet.
+fn load_learned(path: &Path) -> Result<Option<Learned>> {
+    let Some(bytes) = read_bounded(path)? else {
+        return Ok(None);
+    };
+    let mut learned: Learned = serde_json::from_slice(&bytes)
+        .map_err(|_| DarmError::Rejected("council state does not parse".into()))?;
+    if !learned.restore() {
+        return Err(DarmError::Rejected("council state is out of bounds".into()));
+    }
+    Ok(Some(learned))
+}
+
+/// Move a damaged file out of the way, so the next save starts clean and the
+/// damaged copy stays available for inspection.
+fn set_aside(path: &Path) {
+    let aside = path.with_extension("damaged");
+    if let Err(error) = std::fs::rename(path, &aside) {
+        tracing::warn!(%error, "darm council could not set aside its damaged state");
+    }
+}
+
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     // A leftover or planted file at the temporary name is never written into.
@@ -104,21 +127,23 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl CouncilState {
-    /// Load the learned state at `path`; a missing file is a fresh council.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Load the learned state at `path`. A missing file is a fresh council.
+    /// A damaged one is moved aside (kept for inspection) and the council
+    /// starts fresh, so a bad file never stops the node.
+    pub fn open(path: &Path) -> Self {
         let mut state = Self {
             path: Some(path.to_path_buf()),
             ..Self::default()
         };
-        if let Some(bytes) = read_bounded(path)? {
-            let mut learned: Learned = serde_json::from_slice(&bytes)
-                .map_err(|_| DarmError::Rejected("council state does not parse".into()))?;
-            if !learned.restore() {
-                return Err(DarmError::Rejected("council state is out of bounds".into()));
+        match load_learned(path) {
+            Ok(Some(learned)) => state.learned = learned,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "darm council state is damaged; starting fresh");
+                set_aside(path);
             }
-            state.learned = learned;
         }
-        Ok(state)
+        state
     }
 
     /// Best effort: a failed write loses learning, never a turn.
@@ -221,14 +246,14 @@ mod tests {
     fn a_decision_is_scored_once_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("council.json");
-        let mut state = CouncilState::open(&path).unwrap();
+        let mut state = CouncilState::open(&path);
         let id = decision_id("team", "the  answer");
         assert_eq!(id, decision_id("team", "the answer"));
         state.await_outcome(id, "where is the runbook", trace(), 1_000);
         assert!(state.report(id, false, 2_000));
         assert!(!state.report(id, false, 2_000), "one report per decision");
 
-        let reopened = CouncilState::open(&path).unwrap();
+        let reopened = CouncilState::open(&path);
         assert_eq!(reopened.learned.record("m@").bad, 4);
         assert!(reopened.learned.wants_escalation(&trace().input));
         #[cfg(unix)]
@@ -240,15 +265,25 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_state_file_is_refused() {
+    fn a_damaged_state_file_is_set_aside_and_the_council_starts_fresh() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("council.json");
+        let aside = dir.path().join("council.damaged");
         for bytes in [
             &b"not json"[..],
             br#"{"gate":{"units":{"u":{"counters":[99],"bias":0}}},"members":{}}"#,
         ] {
             std::fs::write(&path, bytes).unwrap();
-            assert!(CouncilState::open(&path).is_err());
+            let mut state = CouncilState::open(&path);
+            assert_eq!(state.learned.record("m@").bad, 0, "nothing trusted");
+            assert!(!path.exists(), "damaged file moved aside");
+            assert_eq!(std::fs::read(&aside).unwrap(), bytes, "evidence kept");
+            // The fresh council saves over the old path from now on.
+            state.await_outcome(decision_id("team", "a"), "where is the runbook", trace(), 1_000);
+            state.save();
+            assert!(path.exists());
+            std::fs::remove_file(&aside).unwrap();
+            std::fs::remove_file(&path).unwrap();
         }
     }
 }
