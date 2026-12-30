@@ -17,6 +17,25 @@ pub struct Node {
     console: String,
 }
 
+/// What one model said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub text: String,
+    /// It ran out of room before it was done.
+    pub cut_off: bool,
+}
+
+impl Reply {
+    /// `None` when nothing was said, unless the room ran out saying it.
+    fn read(body: &Value) -> Option<Self> {
+        let choice = body.pointer("/choices/0")?;
+        let cut_off = choice.get("finish_reason") == Some(&json!("length"));
+        let text = choice.pointer("/message/content").and_then(Value::as_str);
+        let text = text.unwrap_or_default().to_string();
+        (cut_off || !text.trim().is_empty()).then_some(Self { text, cut_off })
+    }
+}
+
 /// One answered question.
 #[derive(Debug, Clone, Default)]
 pub struct Answer {
@@ -96,7 +115,7 @@ impl Node {
         system: Option<&str>,
         user: &str,
         max_tokens: u32,
-    ) -> Option<String> {
+    ) -> Option<Reply> {
         let mut messages = vec![json!({"role": "user", "content": user})];
         if let Some(system) = system {
             messages.insert(0, json!({"role": "system", "content": system}));
@@ -110,9 +129,7 @@ impl Node {
         let url = format!("{}/v1/chat/completions", self.api);
         let request = self.http.post(url).timeout(TURN).json(&body);
         let reply = request.send().await.ok()?.error_for_status().ok()?;
-        let body: Value = reply.json().await.ok()?;
-        let text = body.pointer("/choices/0/message/content")?.as_str()?;
-        (!text.trim().is_empty()).then(|| text.to_string())
+        Reply::read(&reply.json().await.ok()?)
     }
 
     /// Replace these models' router scores with what was just observed.
@@ -186,5 +203,19 @@ mod tests {
         read_header("id=ab;levels=1;calls=6;escalated=true;x", &mut answer);
         assert_eq!(answer.decision.as_deref(), Some("ab"));
         assert_eq!((answer.calls, answer.escalated), (6, true));
+    }
+
+    #[test]
+    fn a_reply_says_whether_it_ran_out_of_room() {
+        let reply = |text: Value, why: &str| {
+            Reply::read(&json!({"choices": [
+                {"message": {"content": text}, "finish_reason": why}
+            ]}))
+        };
+        assert!(!reply(json!("51"), "stop").unwrap().cut_off);
+        assert!(reply(json!("15% is"), "length").unwrap().cut_off);
+        assert!(reply(Value::Null, "length").unwrap().cut_off);
+        assert_eq!(reply(json!(" "), "stop"), None);
+        assert_eq!(Reply::read(&json!({})), None);
     }
 }

@@ -274,8 +274,8 @@
     const out = [];
     if (c.message) out.push(el('p', { className: 'bad' }, c.message));
     if (c.models.length) {
-      out.push(table(['Model', 'Own answers right', 'Right answers approved', 'Wrong answers approved'],
-        c.models.map((m) => [m.model, share(m.solved), share(m.approved_right), share(m.approved_wrong)])));
+      out.push(table(['Model', 'Own answers right', 'Cut off, not scored', 'Right answers approved', 'Wrong answers approved'],
+        c.models.map((m) => [m.model, share(m.solved), String(m.cut_off), share(m.approved_right), share(m.approved_wrong)])));
     }
     if (c.held_out.length) {
       out.push(el('h3', {}, 'On questions held back from calibration'),

@@ -23,8 +23,9 @@ use tokio::task::JoinSet;
 
 pub const MAX_MODELS: usize = 8;
 pub const MAX_EXAMPLES: usize = 400;
-/// Room to work a problem out; a cut-off answer counts as wrong.
-const ANSWER_TOKENS: u32 = 200;
+/// Room to work a problem out. An answer that needs more is left out: it says
+/// how much room the model had, not whether the model was right.
+const ANSWER_TOKENS: u32 = 400;
 /// Right and wrong answers judged alike before a judge is left out.
 const ENOUGH: usize = 10;
 
@@ -45,8 +46,10 @@ impl Tally {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Model {
     pub model: String,
-    /// Its own answers that were right.
+    /// Its own finished answers that were right.
     pub solved: Tally,
+    /// Its own answers that ran out of room; not scored and not judged.
+    pub cut_off: usize,
     /// Right answers by others that it approved.
     pub approved_right: Tally,
     /// Wrong answers by others that it approved; lower is better.
@@ -135,6 +138,13 @@ where
     results
 }
 
+/// What one question showed.
+struct Examined {
+    judged: Vec<Judged>,
+    /// Models whose answer ran out of room.
+    cut_off: Vec<usize>,
+}
+
 /// Every model answers; every model of another family judges.
 /// Word-for-word equal answers are judged once and the verdict reused; judges
 /// in `silent` are not asked.
@@ -144,19 +154,28 @@ async fn examine(
     silent: &[String],
     question: &str,
     accept: &[String],
-) -> Vec<Judged> {
-    let answers = each(models, last, |model| {
+) -> Examined {
+    let replies = each(models, last, |model| {
         let (node, question) = (node.clone(), question.to_string());
         async move { node.chat(&model, None, &question, ANSWER_TOKENS).await }
     })
     .await;
+    let mut cut_off = Vec::new();
+    let mut answers: Vec<Option<String>> = Vec::new();
+    for (author, reply) in replies.into_iter().enumerate() {
+        let reply = reply.flatten();
+        if reply.as_ref().is_some_and(|r| r.cut_off) {
+            cut_off.push(author);
+        }
+        answers.push(reply.filter(|r| !r.cut_off).map(|r| r.text));
+    }
     // One prompt per answer, the same for every judge.
     let prompts: Vec<Option<String>> = answers
         .iter()
         .map(|answer| {
             let mut nonce = [0u8; 6];
             getrandom::fill(&mut nonce).ok()?;
-            let answer = answer.as_ref()?.as_ref()?;
+            let answer = answer.as_ref()?;
             Some(router::verify_prompt(question, &hex::encode(nonce), answer))
         })
         .collect();
@@ -166,10 +185,8 @@ async fn examine(
             .iter()
             .enumerate()
             .filter_map(|(author, answer)| {
-                let answer = answer.as_ref()?.as_ref()?;
-                let same = |a: &Option<Option<String>>| {
-                    a.as_ref().and_then(Option::as_deref).map(str::trim) == Some(answer.trim())
-                };
+                let answer = answer.as_ref()?;
+                let same = |a: &Option<String>| a.as_deref().map(str::trim) == Some(answer.trim());
                 let first = answers.iter().position(same)?;
                 Some((author, first, prompts[first].clone()?))
             })
@@ -193,7 +210,7 @@ async fn examine(
                         let reply = node
                             .chat(&judge, system, user, router::VERDICT_TOKENS)
                             .await;
-                        reply.as_deref().and_then(router::verdict)
+                        reply.and_then(|r| router::verdict(&r.text))
                     }
                 };
                 known.insert(*first, verdict);
@@ -203,10 +220,10 @@ async fn examine(
         }
     })
     .await;
-    sheets
+    let judged = sheets
         .iter()
         .filter_map(|(author, _, _)| {
-            let answer = answers[*author].as_ref()?.as_ref()?;
+            let answer = answers[*author].as_ref()?;
             let of = |said: &Vec<(usize, Option<bool>)>| {
                 said.iter().find(|(a, _)| a == author).map(|(_, v)| *v)
             };
@@ -222,7 +239,8 @@ async fn examine(
                     .collect(),
             })
         })
-        .collect()
+        .collect();
+    Examined { judged, cut_off }
 }
 
 /// Judges that have said the same thing about everything so far, right and
@@ -362,7 +380,7 @@ fn held_out(
     all
 }
 
-fn summarise(models: &[String], judged: &[Judged]) -> Vec<Model> {
+fn summarise(models: &[String], judged: &[Judged], cut_off: &[usize]) -> Vec<Model> {
     let mut all: Vec<Model> = models
         .iter()
         .map(|m| Model {
@@ -370,6 +388,9 @@ fn summarise(models: &[String], judged: &[Judged]) -> Vec<Model> {
             ..Model::default()
         })
         .collect();
+    for author in cut_off {
+        all[*author].cut_off += 1;
+    }
     for j in judged {
         all[j.author].solved.add(j.correct);
         for (judge, verdict) in &j.verdicts {
@@ -398,6 +419,7 @@ pub async fn run(
     let mut last = models.clone();
     last.retain(|m| Some(ranks(m)) == top);
     let mut judged: Vec<Judged> = Vec::new();
+    let mut cut_off: Vec<usize> = Vec::new();
     for (index, example) in examples.iter().enumerate() {
         let mut found = examine(
             &node,
@@ -407,16 +429,17 @@ pub async fn run(
             &example.accept,
         )
         .await;
-        if found.is_empty() {
+        if found.judged.is_empty() && found.cut_off.is_empty() {
             return finish(&progress, State::Failed, "no model answered");
         }
-        for j in &mut found {
+        for j in &mut found.judged {
             j.held_out = is_held_out(index, total);
         }
-        judged.extend(found);
+        judged.extend(found.judged);
+        cut_off.extend(found.cut_off);
         with(&progress, |p| {
             p.done = index + 1;
-            p.models = summarise(&models, &judged);
+            p.models = summarise(&models, &judged, &cut_off);
         });
     }
     if !node.calibrate(&trials(&models, &judged)).await {
@@ -475,5 +498,73 @@ mod tests {
         assert_eq!((all.approved_right.right, all.approved_wrong.right), (2, 0));
         assert_eq!(by("yes-man").approved_wrong.right, 2);
         assert_eq!(by("good-a").approved_wrong.right, 0);
+    }
+
+    /// A node where `long` never finishes an answer, and every judge says yes.
+    async fn fake_node() -> Node {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        let chat = |Json(body): Json<Value>| async move {
+            let (text, why) = if body["max_tokens"] == json!(router::VERDICT_TOKENS) {
+                ("YES", "stop")
+            } else if body["model"] == json!("long") {
+                // Holds the right answer, but was not done.
+                ("51, or is it", "length")
+            } else {
+                ("51", "stop")
+            };
+            Json(json!({"choices": [
+                {"message": {"content": text}, "finish_reason": why}
+            ]}))
+        };
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat))
+            .route(
+                "/api/plugins/darm/tools/{name}",
+                post(|| async { Json(json!({})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Node::new(&url, &url).unwrap()
+    }
+
+    async fn calibrated(models: &[&str]) -> Progress {
+        let progress = Shared::default();
+        let example = Example {
+            prompt: "What is 15% of 340?".into(),
+            accept: vec!["51".into()],
+        };
+        run(
+            fake_node().await,
+            models.iter().map(|m| m.to_string()).collect(),
+            (|_: &str| Rank::Reflex, Checks::default()),
+            vec![example],
+            Arc::clone(&progress),
+        )
+        .await;
+        let progress = progress.lock().unwrap();
+        progress.clone()
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_is_neither_right_nor_wrong() {
+        let done = calibrated(&["long", "short", "other"]).await;
+        assert_eq!(done.state, State::Finished, "{}", done.message);
+        let [long, short, other] = &done.models[..] else {
+            panic!("three models");
+        };
+        assert_eq!((long.cut_off, long.solved.of), (1, 0));
+        assert_eq!((short.cut_off, short.solved.right), (0, 1));
+        // The cut-off answer was not judged, but its author still judges.
+        assert_eq!((other.approved_right.of, other.approved_wrong.of), (1, 0));
+        assert_eq!(long.approved_right.of, 2);
+    }
+
+    #[tokio::test]
+    async fn a_question_nobody_finished_does_not_end_the_run() {
+        let done = calibrated(&["long"]).await;
+        assert_eq!(done.state, State::Finished, "{}", done.message);
+        assert_eq!(done.models[0].cut_off, 1);
     }
 }

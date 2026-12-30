@@ -9,6 +9,7 @@
 //! directory.
 
 use crate::calibration;
+use crate::gateway::Serving as Served;
 use crate::library::{Converter, Library, Source, write_atomic};
 use crate::node_api::Node;
 use crate::training::{self, Example, Progress, Shared, State as Training};
@@ -57,7 +58,7 @@ struct Inner {
     /// Held while the child directory changes.
     edit: Arc<tokio::sync::Mutex<()>>,
     job: Mutex<Job>,
-    server: Mutex<Option<tokio::process::Child>>,
+    server: Mutex<Option<Served>>,
     progress: Shared,
     trainer: Mutex<Option<JoinHandle<()>>>,
     calibration: calibration::Shared,
@@ -214,7 +215,7 @@ impl Studio {
 }
 
 /// Ctrl-C, or SIGTERM where there is one.
-async fn asked_to_stop() {
+pub async fn asked_to_stop() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -232,7 +233,7 @@ async fn asked_to_stop() {
 async fn stop_children(inner: &Inner) {
     let child = locked(&inner.server).take();
     if let Some(mut child) = child {
-        let _ = child.kill().await;
+        let _ = child.process().kill().await;
     }
 }
 
@@ -279,7 +280,7 @@ fn serving(inner: &Inner) -> bool {
     let mut server = locked(&inner.server);
     let running = server
         .as_mut()
-        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        .is_some_and(|child| matches!(child.process().try_wait(), Ok(None)));
     if !running {
         *server = None;
     }
@@ -496,18 +497,10 @@ async fn set_serving(State(inner): State<App>, Json(wanted): Json<Serving>) -> R
         return Err(busy("another program is already using port 8791"));
     }
     let dir = inner.settings.dir.clone();
-    let command =
-        spawn_blocking(move || Library::open(&dir)?.server(&program, CHILDREN_PORT, None))
-            .await
-            .map_err(|e| refuse(e.to_string()))?
-            .map_err(refuse)?;
-    let child = tokio::process::Command::from(command)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| refuse(format!("could not start llama-server: {e}")))?;
+    let command = move |port| Library::open(&dir)?.server(&program, port, None);
+    let child = Served::start(CHILDREN_PORT, std::process::Stdio::null, command)
+        .await
+        .map_err(refuse)?;
     *locked(&inner.server) = Some(child);
     Ok(Json(json!({"serving": true})))
 }

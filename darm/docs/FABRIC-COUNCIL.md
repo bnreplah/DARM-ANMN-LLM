@@ -164,6 +164,11 @@ same records pick who answers a simple question alone. With eight or more
 questions, every fourth is held back and the studio shows what the combined
 panel and each model alone approved on them.
 
+An answer gets up to 400 tokens. One that needs more is left out: it is not
+scored as wrong and no judge sees it, because it shows how much room the model
+had, not what the model knows. The studio counts these per model. A model that
+is often cut off has a score from few answers, so read the two together.
+
 Limits:
 
 - The sum assumes votes are independent. Models trained on similar data share
