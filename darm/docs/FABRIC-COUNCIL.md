@@ -273,6 +273,10 @@ sums every call, and `darm_council_status` shows the learned weights.
 - Training scores answers by looking for the expected words, so a rambling
   answer that contains them counts as right.
 - bitnet.cpp's llama-server has no authentication: keep it on loopback.
+- Children are served without llama-server's prompt cache, which by default may
+  grow to 8 GiB per model. Six children need about 13 GB in all, of which 6 GB
+  is model files the system can page out. Give a server you start yourself
+  `--cache-ram 0` too.
 
 ## Verification status
 
@@ -291,5 +295,44 @@ With Qwen2.5-0.5B moved to the middle tier, three questions each escalated from
 the two base models to it. It wrote all three final answers, correctly, in 14 to
 17 seconds and 4 calls. It was not compared with asking Qwen2.5-0.5B directly.
 
-**Not tested:** a large model in the upper tier, more than one machine, ARM
-builds, and whether a council answers better than its best member.
+### Six model families
+
+BitNet b1.58-2B, Llama 3.2 1B and SmolLM2-360M as reflex models; Granite 3.3
+2B, Gemma 2 2B and Qwen2.5-0.5B as the middle tier. Same 4-core machine.
+
+Judging, on the 18 of 72 calibration questions held back from the router:
+
+| Judge | Right answers approved | Wrong answers approved |
+|---|---|---|
+| All together, weighed | 61 of 78 (78%) | 4 of 25 (16%) |
+| Simple majority | 65 of 78 (83%) | 6 of 25 (24%) |
+| Granite 3.3 2B alone (best single judge) | 54 of 60 (90%) | 5 of 25 (20%) |
+
+A model does not judge its own answers, so the rows cover slightly different
+sets. With 25 wrong answers these differences are within chance: the weighed
+panel is **not shown to beat its best member**. BitNet's verdicts were
+unreadable, so it has no vote.
+
+Answering 44 other questions (36 facts and word problems, 8 sums), twice:
+
+| Path | Right | Mean time | Mean calls |
+|---|---|---|---|
+| computed exactly | 8 of 8 | under 0.1 s | 0 |
+| one small model, checked by others | 25 of 25 | 6.9 s | 4.8 |
+| full council | 10 of 11 | 71 s | 11.6 |
+| recalled and rechecked (second pass) | 27 of 27 | 4.6 s | 3.8 |
+
+The first pass scored 43 of 44 and the second 43 of 44. Granite alone scored 42
+of 44, at 11.7 s a question: all 36 facts and word problems, and 6 of the 8
+sums, one of which it did not finish within the 96-token limit. So the gain
+over the best model comes from computing sums exactly, not from the council.
+The one miss was a word problem that the council agreed on and got wrong. An
+earlier run of the same questions exposed the defects fixed in this version,
+so this is a check of the fixes, not an independent score.
+
+Simulated, with judges that err independently (real ones do not): nine weak
+judges approve 56% of right and 4% of wrong answers in about 4 calls, and
+routing among 1,000 members takes about 2 ms in a debug build.
+
+**Not tested:** a large model in the upper tier, more than one machine, and
+ARM builds.
