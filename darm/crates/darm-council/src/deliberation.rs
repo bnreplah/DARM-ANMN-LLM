@@ -358,9 +358,7 @@ impl Deliberation {
                 chambers.into_iter().flat_map(|c| c.proposals).collect();
             let nested = proposals.iter().any(|p| !p.path.is_empty());
             if !affordable || !nested {
-                // No vote to go by, so trust decides.
-                let trust = |p: &Proposal| (p.member.rank, p.member.standing);
-                proposals.sort_by_key(|p| std::cmp::Reverse(trust(p)));
+                by_trust(&mut proposals);
                 self.conclude(proposals, None, learned);
                 return;
             }
@@ -399,11 +397,15 @@ impl Deliberation {
         let agreed = shares.iter().all(|s| *s >= self.params.consensus_milli);
         if let [only] = chambers.as_slice() {
             // The last round. Everything it compared stays in view for the
-            // upper council, with the winner (if any) first.
+            // upper council, the winner first, or else the most trusted.
             let mut finalists = only.proposals.clone();
             let clear = winners.first().filter(|_| winners.len() == 1).cloned();
             if let Some(winner) = &clear {
                 finalists.sort_by_key(|p| p.call != winner.call);
+            }
+            if shares.iter().all(|s| *s == 0) {
+                // No quorum: a stray ballot only decides between equals.
+                by_trust(&mut finalists);
             }
             let clear = clear.filter(|_| agreed).map(|pick| (pick, shares[0]));
             self.conclude(finalists, clear, learned);
@@ -660,6 +662,12 @@ impl Deliberation {
         self.verdict = Some(self.draft(source, member, text, share_milli, author));
         self.phase = Phase::Done;
     }
+}
+
+/// Where there is no vote to go by, the most trusted author comes first.
+/// Equals keep their order.
+fn by_trust(proposals: &mut [Proposal]) {
+    proposals.sort_by_key(|p| std::cmp::Reverse((p.member.rank, p.member.standing)));
 }
 
 fn chamber_of(proposals: Vec<Proposal>) -> Chamber {

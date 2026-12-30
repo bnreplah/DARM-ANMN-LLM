@@ -6,14 +6,15 @@
 //! spends at most its call budget within the turn's time budget.
 
 use crate::chat::{
-    Routed, TurnOptions, assistant_text, contains_any_key, content_text, error_response,
-    inject_memory, lock, route_key,
+    Routed, TurnOptions, append_user, assistant_text, contains_any_key, content_text,
+    error_response, inject_memory, lock, route_key,
 };
 use crate::council_config::CouncilMode;
 use crate::council_state::decision_id;
 use crate::node::DarmNode;
 use darm_core::time::now_ms;
 use darm_council::deliberation::{Call, Deliberation, Prompt, Source, Verdict};
+use darm_council::evidence;
 use darm_council::roster::{self, Member, Plan, Rank};
 use darm_council::ternary::Trits;
 use darm_swarm::RouteKey;
@@ -79,6 +80,7 @@ pub(crate) fn seats(
         return Ok(None);
     };
     let input = Trits::from_text(topic);
+    let kind = evidence::kind(topic);
     let fabric = &settings.fabric;
     let members: Vec<Member> = candidates
         .iter()
@@ -101,7 +103,8 @@ pub(crate) fn seats(
                     .find(|child| child.name == c.model_id)
                     .map(|child| child.sha256.clone()),
             };
-            member.standing = node.council.learned.standing(&member.key(), &input);
+            member.standing = node.council.learned.standing(&member.key(), &input)
+                + node.router.skills.standing(&member.family(), kind);
             member
         })
         .collect();
@@ -161,9 +164,7 @@ fn body(request: &Value, prompt: &Prompt) -> Value {
             let mut body = bounded(request.clone());
             // After the operator's system prompt, which keeps precedence.
             inject_memory(&mut body, system.clone());
-            if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-                messages.push(json!({"role": "user", "content": user}));
-            }
+            append_user(&mut body, user);
             body
         }
     }

@@ -59,6 +59,13 @@ fn a_child_is_added_verified_served_from_its_own_file_and_removed() {
     assert!(preset.contains("[tiny]") && preset.contains("models/tiny.gguf"));
     assert!(preset.contains("repeat-penalty = 1.150") && preset.contains("tiny.jinja"));
 
+    let command = reopened.server(Path::new("llama-server"), 1, None).unwrap();
+    let args: Vec<_> = command.get_args().filter_map(|a| a.to_str()).collect();
+    assert!(
+        args.windows(2).any(|a| a == ["--cache-ram", "0"]),
+        "past prompts must not pile up in memory"
+    );
+
     let again = reopened.add(child("tiny"), &Source::Gguf(gguf.clone()), None);
     assert!(again.is_err(), "names are unique");
     std::fs::write(

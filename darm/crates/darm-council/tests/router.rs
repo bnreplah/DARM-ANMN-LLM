@@ -282,6 +282,8 @@ fn strengths_are_learned_per_kind_of_question() {
     }
     assert!(skills.accuracy_milli("sums", "math") > skills.accuracy_milli("words", "math"));
     assert_eq!(skills.accuracy_milli("unknown", "math"), 500);
+    assert!(skills.standing("sums", "math") > 0);
+    assert_eq!(skills.standing("unknown", "math"), 0);
     assert!(skills.in_bounds());
     assert!(!skills.record(
         "sums",

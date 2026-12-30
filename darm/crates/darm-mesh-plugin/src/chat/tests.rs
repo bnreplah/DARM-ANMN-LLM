@@ -119,7 +119,8 @@ fn memory_block_goes_after_operator_system_prompt() {
         .iter()
         .map(|m| m["content"].as_str().unwrap_or("[parts]").to_string())
         .collect();
-    assert_eq!(roles, ["operator", "MEM", "[parts]"]);
+    // One system message: some chat templates refuse two in a row.
+    assert_eq!(roles, ["operator\n\nMEM", "[parts]"]);
     assert_eq!(last_user_text(&request).as_deref(), Some("hi"));
 }
 

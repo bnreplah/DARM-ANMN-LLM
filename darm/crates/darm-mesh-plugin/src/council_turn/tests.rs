@@ -173,6 +173,27 @@ fn reviewers_see_system_and_recent_turns_only_within_bounds() {
     assert!(text.contains("turn 19") && !text.contains("turn 3 "));
 }
 
+/// Gemma's template rejects a request with two messages in a row from one
+/// role, which silently cost the council its chair.
+#[test]
+fn the_chair_is_never_sent_two_messages_in_a_row_from_one_role() {
+    let request = json!({"messages": [
+        {"role": "system", "content": "operator"},
+        {"role": "user", "content": "question"},
+    ]});
+    let prompt = Prompt::Synthesis {
+        system: "rules".into(),
+        user: "candidates".into(),
+    };
+    let body = body(&request, &prompt);
+    let messages = body["messages"].as_array().unwrap();
+    let texts: Vec<_> = messages
+        .iter()
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["operator\n\nrules", "question\n\ncandidates"]);
+}
+
 #[test]
 fn a_member_that_hangs_leaves_time_for_the_vote() {
     let secs = Duration::from_secs;

@@ -186,9 +186,16 @@ impl Skills {
         let skill = kinds.and_then(|k| {
             k.get(kind)
                 .filter(|s| s.asked >= MIN_TRIALS)
-                .or_else(|| k.get(ANY))
+                .or_else(|| k.get(ANY).filter(|s| s.asked >= MIN_TRIALS))
         });
         skill.map_or(500, |s| (s.solved + 1) * 1_000 / (s.asked + 2))
+    }
+
+    /// What this model's own record on such questions adds to its seating
+    /// preference, in -1000..=1000; 0 while there is too little to go by.
+    /// It decides who chairs, and whose answer stands when nobody agrees.
+    pub fn standing(&self, family: &str, kind: &str) -> i64 {
+        2 * (i64::from(self.accuracy_milli(family, kind)) - 500)
     }
 
     /// Check bounds on deserialized state. False means: do not use it.

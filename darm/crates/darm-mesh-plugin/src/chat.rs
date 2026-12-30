@@ -183,8 +183,24 @@ fn previous_assistant_text(request: &Value) -> Option<String> {
         .and_then(content_text)
 }
 
-/// Insert the memory block after any leading system messages so the
-/// operator's own system prompt keeps precedence.
+/// Add `text` to `message` if that is plain text from `role`. Some chat
+/// templates (Gemma, Mistral) refuse two messages in a row from one role, so
+/// added text joins its neighbour instead of following it.
+fn joined(message: Option<&mut Value>, role: &str, text: &str) -> bool {
+    let Some(message) = message.filter(|m| m.get("role").and_then(Value::as_str) == Some(role))
+    else {
+        return false;
+    };
+    let Some(before) = message.get("content").and_then(Value::as_str) else {
+        return false;
+    };
+    message["content"] = json!(format!("{before}\n\n{text}"));
+    true
+}
+
+/// Put the memory block after any leading system messages so the operator's
+/// own system prompt keeps precedence. The block carries its own warning and
+/// markers, so it stays distinct inside the operator's message.
 pub fn inject_memory(request: &mut Value, context: String) {
     let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
@@ -193,7 +209,20 @@ pub fn inject_memory(request: &mut Value, context: String) {
         .iter()
         .take_while(|m| m.get("role").and_then(Value::as_str) == Some("system"))
         .count();
-    messages.insert(position, json!({"role": "system", "content": context}));
+    let operator = position.checked_sub(1).and_then(|i| messages.get_mut(i));
+    if !joined(operator, "system", &context) {
+        messages.insert(position, json!({"role": "system", "content": context}));
+    }
+}
+
+/// Add an instruction as the user's last word.
+pub(crate) fn append_user(request: &mut Value, text: &str) {
+    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if !joined(messages.last_mut(), "user", text) {
+        messages.push(json!({"role": "user", "content": text}));
+    }
 }
 
 pub(crate) fn assistant_text(body: &Value) -> Option<String> {

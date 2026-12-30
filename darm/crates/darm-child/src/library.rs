@@ -315,6 +315,11 @@ impl Library {
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--models-max", &children.to_string()])
             .args(["-t", &threads.to_string(), "-ngl", "0", "-c", "4096"])
+            // By default each child keeps up to 8 GiB of past prompts in
+            // memory. With several children that starves the machine: weights
+            // are paged out, turns time out, and the kernel kills servers.
+            // Council prompts are short, and the router has its own memory.
+            .args(["--cache-ram", "0", "--ctx-checkpoints", "0"])
             .arg("--models-preset")
             .arg(&preset);
         Ok(command)

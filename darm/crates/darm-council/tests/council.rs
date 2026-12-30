@@ -521,3 +521,38 @@ fn a_replica_never_ranks_its_own_models_answer() {
     }
     assert!(twins > 0, "replicas still vote on other models");
 }
+
+/// Nobody casts a usable ballot and nobody can chair: the answer comes from
+/// the member with the best record, not from whoever happens to be first.
+#[test]
+fn without_a_vote_the_most_trusted_answer_stands() {
+    let mut members = reflex(3);
+    members[2].standing = 1_900;
+    let verdict = run(
+        start(&members, NO_AUDIT),
+        &mut Learned::default(),
+        |call| match &call.prompt {
+            Prompt::Original => Some(format!("from {}", call.member.model)),
+            _ => Some("I like them all".into()),
+        },
+    );
+    assert_eq!(verdict.unwrap().text, "from bitnet-2");
+}
+
+/// One stray ballot out of three is not a vote.
+#[test]
+fn a_stray_ballot_does_not_outweigh_the_records() {
+    let mut members = reflex(4);
+    members[3].standing = 1_900;
+    let verdict = run(
+        start(&members, NO_AUDIT),
+        &mut Learned::default(),
+        |call| match &call.prompt {
+            Prompt::Original if call.member.model == "bitnet-0" => Some("excellent".into()),
+            Prompt::Original => Some(format!("from {}", call.member.model)),
+            Prompt::Review { user, .. } if call.member.model == "bitnet-1" => Some(judge(user)),
+            _ => None,
+        },
+    );
+    assert_eq!(verdict.unwrap().text, "from bitnet-3");
+}
