@@ -344,5 +344,53 @@ Simulated, with judges that err independently (real ones do not): nine weak
 judges approve 56% of right and 4% of wrong answers in about 4 calls, and
 routing among 1,000 members takes about 2 ms in a debug build.
 
-**Not tested:** a large model in the upper tier, more than one machine, and
-ARM builds.
+### Seven model families, with an 8B model on top
+
+The six above plus Ministral 3 8B as the only upper-tier member, on the same
+4-core machine (about 12.5 of 16 GB of memory in use). This is the second run.
+The first exposed two defects, answers cut off during calibration and abandoned
+calls that kept running, and it was repeated with both fixed and the memory
+cleared. The questions were the same, so this checks the fixes.
+
+Judging, on the calibration questions held back from the router:
+
+| Judge | Right answers approved | Wrong answers approved |
+|---|---|---|
+| All together, weighed | 41 of 50 (82%) | 2 of 14 |
+| Simple majority | 42 of 50 (84%) | 5 of 14 |
+| Ministral 3 8B alone | 31 of 40 (78%) | 3 of 14 |
+
+With 14 wrong answers these differences are within chance. BitNet ran past the
+400-token limit on 23 of 40 calibration questions, solved none of the other 17,
+and approved nothing.
+
+Answering, with the number right and the mean time per question:
+
+| | The 44 questions above | 36 harder word problems |
+|---|---|---|
+| Router, first run (with the defects) | 42, 83.9 s | 17, 128 s |
+| Router, both defects fixed | 43, 27.2 s | 27, 116.9 s |
+| Router, second pass | 43, 24.4 s | not run |
+| Ministral 3 8B alone | 43, 8.5 s | 29, see below |
+| Granite 3.3 2B alone | 42, 11.7 s | 28, 38.4 s |
+
+The models alone were timed before the fixes. Nine of Ministral's harder
+questions timed out behind leftover work and were asked again (6 right, 40 s
+each). The other 27 took 58 s on average, some of it probably also waiting.
+
+The router is **not better than its best member** on the harder questions, and it
+is slower. On this machine the council does not work with an 8B model in it:
+
+- All 43 council turns ran out of time without agreement, so each returned the
+  best single draft. With six models, 10 of 18 turns reached agreement.
+- 80 of the 108 calls to Ministral were abandoned unfinished, and it wrote none
+  of the final answers.
+- One answer checked by other models was wrong: "Friday plus 42 days" was
+  approved as Saturday. Verification by other models reduces errors but does not
+  rule them out, and a wrong answer approved this way can be remembered.
+
+What did work: 29 of 29 single-model answers to the 44 questions were right, and
+in the second pass all 29 were recalled and rechecked correctly in 5.5 s each.
+
+**Not tested:** the council on hardware fast enough for its upper tier, more
+than one machine, and ARM builds.
