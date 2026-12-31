@@ -64,6 +64,7 @@ fn knows(skills: &Skills) -> Judgement<'_> {
         skills,
         kind: "general",
         recalls: 0,
+        record: 0,
     }
 }
 

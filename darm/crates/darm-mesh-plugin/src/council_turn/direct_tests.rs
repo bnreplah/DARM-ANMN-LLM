@@ -133,3 +133,17 @@ async fn the_top_tier_does_not_overrule_a_better_proven_model() {
     assert!(path.starts_with("path=council;settled=false"), "{path}");
     assert_ne!(answer(&response), "From the large model.");
 }
+
+#[tokio::test]
+async fn councils_that_never_decide_are_soon_spared() {
+    let node = node("large");
+    let mut convened = 0;
+    for _ in 0..6 {
+        let (response, _) = ask(&node, "NO").await;
+        convened += usize::from(header(&response, "x-darm-council").is_some());
+        assert_eq!(answer(&response), "From the large model.");
+        let path = header(&response, "x-darm-router").unwrap();
+        assert!(path.contains("verified=false"), "{path}");
+    }
+    assert_eq!(convened, 3);
+}

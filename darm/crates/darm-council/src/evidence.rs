@@ -62,6 +62,13 @@ pub fn familiarity(recalls: u32, threshold: f64) -> f64 {
     (REHEARSAL * f64::from(recalls).ln_1p()).min(threshold / 2.0)
 }
 
+/// Evidence for an answer from how often its author has been right, per mille.
+/// Never counts against it.
+pub fn reputation(accuracy_milli: u32) -> f64 {
+    let right = f64::from(accuracy_milli.min(999)) / 1_000.0;
+    (right / (1.0 - right)).ln().max(0.0)
+}
+
 /// What one model has shown on one kind of question.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

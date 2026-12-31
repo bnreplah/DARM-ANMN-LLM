@@ -41,6 +41,8 @@ struct Judges<'a> {
     panel: &'a Panel,
     skills: &'a Skills,
     recalls: u32,
+    /// See [`Judgement::record`].
+    record: u32,
     /// Ask everyone at once: worth it when the answer took long to write.
     together: bool,
 }
@@ -63,6 +65,7 @@ where
         panel,
         skills,
         recalls,
+        record,
         together,
     } = judges;
     // Arithmetic is checked by doing it.
@@ -78,6 +81,7 @@ where
         skills,
         kind: evidence::kind(turn.topic),
         recalls,
+        record,
     };
     let mut asked: Vec<(Member, Option<bool>)> = Vec::new();
     let stages = if together {
@@ -302,10 +306,17 @@ where
     let (Some(mut response), Some(answer)) = (response, answer) else {
         return Err(None);
     };
+    let record = match attempt.via {
+        Via::Direct => attempt
+            .skills
+            .accuracy_milli(&attempt.author.family(), evidence::kind(turn.topic)),
+        _ => 0,
+    };
     let judges = Judges {
         panel: attempt.panel,
         skills: attempt.skills,
         recalls: 0,
+        record,
         together: attempt.via == Via::Direct,
     };
     let passed = !cut_short(&response.body)
@@ -393,7 +404,8 @@ fn unapproved(
         response.body["usage"] = usage;
     }
     let id = await_outcome(&mut lock(node), turn, &answer, &author.key());
-    let calls = spent.len();
+    // Those of a council are in its own header.
+    let calls = spent.len() - usize::from(council.is_some());
     Routed {
         route: route_of(&author.key()),
         response,
@@ -452,7 +464,7 @@ where
         started,
     } = handover;
     let left = council_turn::TURN_BUDGET.saturating_sub(started.elapsed());
-    if left < MIN_COUNCIL_TIME
+    if (left < MIN_COUNCIL_TIME || (draft.is_some() && !lock(node).router.council_may_help()))
         && let Some(draft) = draft.take()
     {
         return Some(unapproved(&turn, *draft, None, &spent.responses, node));
@@ -466,6 +478,8 @@ where
         topic: &question,
         namespace: &namespace,
     };
+    let settled = decided.as_ref().is_some_and(|r| r.settled.is_some());
+    lock(node).router.council_ended(settled);
     let Some(mut routed) = decided else {
         return draft.map(|draft| unapproved(&turn, *draft, None, &spent.responses, node));
     };
@@ -558,6 +572,7 @@ where
             skills: &node.router.skills,
             kind: evidence::kind(turn.topic),
             recalls: stored.as_ref().map_or(0, |d| d.recalls),
+            record: 0,
         };
         let route = match &stored {
             Some(decision) => router::recognized(&plan, &author_of(decision), knows),
@@ -580,6 +595,7 @@ where
                 panel: &panel,
                 skills: &skills,
                 recalls: stored.recalls,
+                record: 0,
                 together: false,
             };
             let way = stored.author_family();
@@ -618,6 +634,7 @@ where
             skills: &skills,
             kind: evidence::kind(turn.topic),
             recalls: 0,
+            record: 0,
         };
         router::direct(&plan, knows)
     };

@@ -34,6 +34,7 @@ fn knows(skills: &Skills, checks: Checks) -> Judgement<'_> {
         skills,
         kind: "general",
         recalls: 0,
+        record: 0,
     }
 }
 
@@ -436,4 +437,32 @@ fn the_top_tier_member_with_the_best_record_answers_directly() {
         Route::Direct { author, .. } => assert_eq!(author.model, "large-b"),
         other => panic!("{other:?}"),
     }
+}
+
+/// A proven author needs less from its checkers, but never nothing.
+#[test]
+fn a_direct_authors_record_counts_for_at_most_half_the_evidence() {
+    let mut skills = unscored();
+    teach(&mut skills, "mid", 9, 4);
+    let checker = member("mid", Rank::Deliberative);
+    let panel = router::Panel {
+        members: vec![checker.clone()],
+        weighed: true,
+    };
+    let settle = |record, vote: Option<bool>| {
+        let k = Judgement {
+            record,
+            ..knows(&skills, Checks::default())
+        };
+        k.settle(&panel, &[(checker.clone(), vote)], true)
+    };
+    assert_eq!(settle(0, Some(true)), Some(false));
+    assert_eq!(
+        settle(300, Some(true)),
+        Some(false),
+        "a poor record adds nothing"
+    );
+    assert_eq!(settle(970, Some(true)), Some(true));
+    assert_eq!(settle(1_000, Some(false)), Some(false));
+    assert_eq!(settle(1_000, None), Some(false), "silence is no approval");
 }

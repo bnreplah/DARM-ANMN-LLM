@@ -124,6 +124,8 @@ pub struct RouterState {
     /// Which way of answering was validated, per namespace and question shape.
     pub approaches: Approaches,
     pub counters: RouterCounters,
+    /// Councils in a row that ended without a decision.
+    undecided: u32,
 }
 
 /// Hash of everything that determines the answer: the namespace and the
@@ -202,7 +204,30 @@ fn damaged() -> DarmError {
     DarmError::Rejected("router decision log is damaged".into())
 }
 
+/// After this many councils in a row without a decision, a turn that already
+/// has an answer usually does without one.
+const FRUITLESS: u32 = 3;
+/// How often it is tried again all the same, in case things have changed.
+const RETRY_EVERY: u32 = 8;
+
 impl RouterState {
+    /// Whether to convene a council for a turn that already has an answer.
+    pub fn council_may_help(&mut self) -> bool {
+        if self.undecided < FRUITLESS {
+            return true;
+        }
+        self.undecided = self.undecided.saturating_add(1);
+        self.undecided.is_multiple_of(RETRY_EVERY)
+    }
+
+    pub fn council_ended(&mut self, decided: bool) {
+        self.undecided = if decided {
+            0
+        } else {
+            self.undecided.saturating_add(1)
+        };
+    }
+
     /// Load the log at `path`; a missing file is an empty memory. A last line
     /// cut short by a crash is dropped; any other damage stops startup.
     pub fn open(path: &Path) -> Result<Self> {

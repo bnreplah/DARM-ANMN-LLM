@@ -22,7 +22,7 @@
 //! ranked above reflex may verify, by majority.
 
 use crate::approach::Habit;
-use crate::evidence::{Skills, familiarity};
+use crate::evidence::{Skills, familiarity, reputation};
 use crate::roster::{Member, Plan, Rank};
 
 /// Members asked to check one answer.
@@ -114,6 +114,9 @@ pub struct Judgement<'a> {
     pub kind: &'a str,
     /// Times the stored answer has resurfaced and passed; 0 for a new one.
     pub recalls: u32,
+    /// How often the author of a direct answer has been right, per mille; 0
+    /// for any other answer, whose author's record is not evidence.
+    pub record: u32,
 }
 
 fn base(plan: &Plan) -> impl Iterator<Item = &Member> {
@@ -136,9 +139,12 @@ impl Judgement<'_> {
         self.skills.weight(&member.family(), self.kind, true)
     }
 
-    /// Evidence the answer starts with.
+    /// Evidence the answer starts with: at most half of what it needs, so
+    /// another model must always approve too.
     fn prior(&self) -> f64 {
-        familiarity(self.recalls, self.checks.threshold())
+        let threshold = self.checks.threshold();
+        let known = familiarity(self.recalls, threshold) + reputation(self.record);
+        known.min(threshold / 2.0)
     }
 
     fn allowed(&self, member: &Member) -> bool {
@@ -307,6 +313,10 @@ pub fn direct(plan: &Plan, knows: Judgement<'_>) -> Route {
         )
     });
     let checked = best.and_then(|author| {
+        let knows = Judgement {
+            record: knows.skills.accuracy_milli(&author.family(), knows.kind),
+            ..knows
+        };
         let panel = knows.panel(plan, author, Rank::Deliberative)?;
         Some(Route::Direct {
             author: author.clone(),
