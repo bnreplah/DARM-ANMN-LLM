@@ -79,4 +79,9 @@ ceilings; unparsable values stop startup naming the key.
   uses it fails.
 * Cortex counters are not persisted; DeltaBatches are not exchanged across nodes.
 * `darm_context_resolve` does not start peer fetches; replication runs from the ticker.
-* Multi-node behaviour, MCP clients and real models are unverified (PLAN.md section 10).
+* Multi-node behaviour and MCP clients are unverified (PLAN.md section 10). On real
+  models (one node), chains, parallel branches, approvals, cancelling, grants, budgets,
+  a kill mid-run and hostile plans were tested. Sub-plans worked from an 8B model;
+  2B and smaller models wrote invalid JSON or copied it wrongly, which is refused.
+* A task re-queued after a crash can fail if its model is still loading; give such
+  tasks a `retry`.
