@@ -204,6 +204,11 @@ impl Ledger {
         self.reserved = self.reserved.saturating_sub(&r.0);
     }
 
+    /// What was actually spent beyond the budget, if anything.
+    pub(crate) fn overrun(&self) -> Option<&'static str> {
+        self.used.exceeds(&self.budget)
+    }
+
     pub fn usage(&self) -> Usage {
         self.used
     }

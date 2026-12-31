@@ -222,7 +222,7 @@ fn second_open_of_the_same_dir_is_refused() {
     let d = dir();
     let first = open(d.path());
     let second = VectorDb::open(Some(d.path().to_path_buf()), VectorLimits::default());
-    assert!(matches!(second, Err(VectorError::Io(_))));
+    assert!(matches!(second, Err(VectorError::Busy)));
     drop(first);
     assert!(VectorDb::open(Some(d.path().to_path_buf()), VectorLimits::default()).is_ok());
 }

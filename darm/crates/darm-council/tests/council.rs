@@ -556,3 +556,19 @@ fn a_stray_ballot_does_not_outweigh_the_records() {
     );
     assert_eq!(verdict.unwrap().text, "from bitnet-3");
 }
+
+#[test]
+fn doubts_need_something_in_the_question_itself() {
+    let mut learned = Learned::default();
+    // Refused sums hold no words, so they say nothing about other questions.
+    for sum in ["2 +", "5 / 0 + 1", "7 ^"] {
+        learned.escalation_taught(&Trits::from_text(sum), true);
+    }
+    let unrelated = Trits::from_text("What is the capital of France?");
+    assert!(!learned.wants_escalation(&unrelated));
+    let hard = Trits::from_text("How many beads are left after the third exchange?");
+    for _ in 0..3 {
+        learned.escalation_taught(&hard, true);
+    }
+    assert!(learned.wants_escalation(&hard));
+}

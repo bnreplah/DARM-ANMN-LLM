@@ -636,6 +636,16 @@ impl MemoryStore {
             .collect()
     }
 
+    /// Proof for a peer that memories it still advertises were forgotten.
+    pub fn forgotten(&self, advertised: &[Hash32], limit: usize) -> Vec<SignedTombstone> {
+        advertised
+            .iter()
+            .filter_map(|id| self.tombstones.get(id))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     /// Records a peer may receive: mesh-scoped only, never local ones.
     pub fn export_shareable(&self, ids: &[Hash32]) -> Vec<SignedMemory> {
         ids.iter()

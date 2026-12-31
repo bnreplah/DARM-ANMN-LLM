@@ -6,12 +6,14 @@ pub(super) fn prepare_invocation(
     request: serde_json::Value,
     candidates: Vec<VirtualModelCandidate>,
     response_adapter: proxy::ResponseAdapter,
+    turn_id: &str,
 ) -> Result<(String, bool), String> {
     let requests_stream = request
         .get("stream")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let invocation = VirtualModelInvocation {
+        turn_id: Some(turn_id.to_string()),
         request,
         candidates,
         response_adapter: format!("{response_adapter:?}"),

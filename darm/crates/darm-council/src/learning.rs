@@ -86,9 +86,11 @@ impl Learned {
             + i64::from(self.gate.score(member, input).clamp(-64, 64)) * 8
     }
 
-    /// The gate's opinion that this input needs the upper council.
+    /// The gate's opinion that this input needs the upper council. It takes
+    /// something in the input itself: failures elsewhere say nothing about it.
     pub fn wants_escalation(&self, input: &Trits) -> bool {
-        self.gate.score(ESCALATE_UNIT, input) > 0
+        let score = self.gate.score(ESCALATE_UNIT, input);
+        score > 0 && score > self.gate.bias(ESCALATE_UNIT)
     }
 
     /// Peer review ranked `winner` first and `loser` last.

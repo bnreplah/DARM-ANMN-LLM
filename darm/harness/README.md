@@ -71,8 +71,8 @@ darm-harness attest --executions <harness² executions dir>
 ```
 
 Set `DARM_MESH_URL` for a non-default node and `DARM_MESH_TOKEN_FILE` (mode
-0600) if the node needs a bearer token. To have a node advertise harnessing
-work, add it to its workloads: `DARM_WORKLOADS=inference,embedding,harnessing`.
+0600) if the node needs a bearer token. `attest` needs a node that accepts
+harnessing work, which is not the default. Start it with `DARM_WORKLOADS=inference,embedding,harnessing`.
 
 ## Practical use cases
 

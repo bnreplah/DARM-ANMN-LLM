@@ -205,6 +205,20 @@ impl Grants {
         Ok(Grants(requested.iter().cloned().collect()))
     }
 
+    /// The part of `requested` that `self` covers. For work that was granted
+    /// its authority earlier: what the operator has withdrawn since is lost.
+    pub(crate) fn still_granted(&self, requested: &[Capability]) -> Grants {
+        let held = |cap: &&Capability| cap.is_valid() && self.0.iter().any(|m| m.covers(cap));
+        Grants(
+            requested
+                .iter()
+                .take(MAX_GRANTS)
+                .filter(held)
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// Every capability of `self` is covered by `other`.
     pub fn is_subset_of(&self, other: &Grants) -> bool {
         self.0

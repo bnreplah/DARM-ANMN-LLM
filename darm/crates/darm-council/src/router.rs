@@ -6,7 +6,11 @@
 //!      │                                  └────────────────── fail ─┐
 //!      no ── judged simple? ── yes ── one member answers, verifiers check ── pass ── done
 //!                    │                              └─────────────── fail ─┤
-//!                    no ───────────────────────────────────────────────── council
+//!                    no ───────────────────────────────────────────────────┤
+//!                                                                          ▼
+//!                       the upper tier's best model answers, all verifiers check at once
+//!                                  │                                       │
+//!                                 pass ── done                      fail ── council
 //! ```
 //!
 //! Before any of this, [`crate::exact`] answers what a program can. No answer
@@ -18,7 +22,7 @@
 //! ranked above reflex may verify, by majority.
 
 use crate::approach::Habit;
-use crate::evidence::{Skills, familiarity};
+use crate::evidence::{Skills, familiarity, reputation};
 use crate::roster::{Member, Plan, Rank};
 
 /// Members asked to check one answer.
@@ -94,6 +98,9 @@ pub enum Route {
     Recall { panel: Panel },
     /// Judged simple: one member answers, others check it.
     Solo { author: Member, panel: Panel },
+    /// Too hard for one small member: the upper tier's best model answers,
+    /// others check it.
+    Direct { author: Member, panel: Panel },
     /// Deliberate in full.
     Council,
 }
@@ -107,6 +114,9 @@ pub struct Judgement<'a> {
     pub kind: &'a str,
     /// Times the stored answer has resurfaced and passed; 0 for a new one.
     pub recalls: u32,
+    /// How often the author of a direct answer has been right, per mille; 0
+    /// for any other answer, whose author's record is not evidence.
+    pub record: u32,
 }
 
 fn base(plan: &Plan) -> impl Iterator<Item = &Member> {
@@ -129,9 +139,12 @@ impl Judgement<'_> {
         self.skills.weight(&member.family(), self.kind, true)
     }
 
-    /// Evidence the answer starts with.
+    /// Evidence the answer starts with: at most half of what it needs, so
+    /// another model must always approve too.
     fn prior(&self) -> f64 {
-        familiarity(self.recalls, self.checks.threshold())
+        let threshold = self.checks.threshold();
+        let known = familiarity(self.recalls, threshold) + reputation(self.record);
+        known.min(threshold / 2.0)
     }
 
     fn allowed(&self, member: &Member) -> bool {
@@ -278,14 +291,39 @@ pub fn judge(
             )
         })
     };
-    let solo = author.or_else(guess).and_then(|author| {
+    // The upper tier needs the time that `Direct` allows, however it was chosen.
+    let small = author.or_else(guess).filter(|m| !plan.upper.contains(m));
+    let solo = small.and_then(|author| {
         let panel = knows.panel(plan, author, author.rank)?;
         Some(Route::Solo {
             author: author.clone(),
             panel,
         })
     });
-    solo.unwrap_or(Route::Council)
+    solo.unwrap_or_else(|| direct(plan, knows))
+}
+
+/// The upper tier's best model at this kind of question, checked by models of
+/// any tier; the council if nobody could check it.
+pub fn direct(plan: &Plan, knows: Judgement<'_>) -> Route {
+    let best = plan.upper.iter().max_by_key(|m| {
+        (
+            knows.skills.accuracy_milli(&m.family(), knows.kind),
+            m.standing,
+        )
+    });
+    let checked = best.and_then(|author| {
+        let knows = Judgement {
+            record: knows.skills.accuracy_milli(&author.family(), knows.kind),
+            ..knows
+        };
+        let panel = knows.panel(plan, author, Rank::Deliberative)?;
+        Some(Route::Direct {
+            author: author.clone(),
+            panel,
+        })
+    });
+    checked.unwrap_or(Route::Council)
 }
 
 /// A query seen before, whose stored answer `author` wrote.

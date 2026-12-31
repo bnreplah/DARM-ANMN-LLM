@@ -416,8 +416,7 @@ fn acquire_lock(dir: &Path) -> Result<File> {
         .write(true)
         .open(dir.join(LOCK_NAME))
         .map_err(|e| io(&e))?;
-    lock.try_lock()
-        .map_err(|_| VectorError::Io("store is open in another process".into()))?;
+    lock.try_lock().map_err(|_| VectorError::Busy)?;
     Ok(lock)
 }
 

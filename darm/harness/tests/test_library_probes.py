@@ -1,11 +1,12 @@
 import json
 
+import pytest
 from fakenode import FakeNode
 from harness2.cli.demo import main as h2demo
 
 from darm_harness.cli import main
 from darm_harness.library import NAMESPACE, push_library, recall_lessons
-from darm_harness.mesh import MeshClient
+from darm_harness.mesh import MeshClient, MeshError
 from darm_harness.probes import attest_rollouts, rollout_dirs
 
 
@@ -96,3 +97,15 @@ def test_cli_end_to_end(tmp_path, capsys):
         assert main(["--mesh", node.url, "sync", "--library", str(demo / "library")]) == 0
         assert main(["--mesh", node.url, "attest", "--executions", str(demo / "executions")]) == 0
     assert main(["--mesh", "http://remote.example", "roles"]) == 2
+
+
+def test_sharing_with_a_node_that_does_not_share_is_an_error(tmp_path, monkeypatch):
+    demo = _demo(tmp_path)
+    with FakeNode() as node:
+        client = MeshClient(node.url)
+        real = client.tool
+        local = lambda name, args: {**real(name, args), "scope": "local"}  # noqa: E731
+        monkeypatch.setattr(client, "tool", local)
+        with pytest.raises(MeshError, match="DARM_SHARE"):
+            push_library(client, demo / "library", share=True)
+        assert push_library(client, demo / "library"), "nothing was marked as shared"

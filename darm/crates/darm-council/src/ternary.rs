@@ -159,6 +159,11 @@ impl TernaryLayer {
         self.units.get(name).map_or(0, |u| u.score(input))
     }
 
+    /// What `name` scores for an input it recognizes nothing in.
+    pub fn bias(&self, name: &str) -> i32 {
+        self.units.get(name).map_or(0, |u| i32::from(u.bias))
+    }
+
     /// Train `name`, creating it if there is room. Returns false when the
     /// layer is full or the name is too long.
     pub fn train(&mut self, name: &str, input: &Trits, yes: bool) -> bool {

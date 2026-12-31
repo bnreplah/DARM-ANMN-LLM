@@ -376,8 +376,11 @@ mesh-llm auth trust remove <owner-id>
   it does not contact Nostr relays, does not register with public iroh relays,
   and does not run raw public STUN probing. mDNS TXT records contain only a
   token fingerprint plus, when the management API is LAN-reachable, challenge
-  metadata; joins and LAN detail requests still require proof from a matching
-  supplied invite token.
+  metadata; LAN detail requests still require proof from a matching supplied
+  invite token. Nodes dial LAN peers that advertise the same mesh, or no mesh
+  yet. That avoids accidental joins and is not access control: anyone on the
+  LAN can read a node's address from its advert. Use `--trust-policy allowlist`
+  on networks you do not control.
 - Mesh connectivity uses managed iroh relay infrastructure by default when
   direct paths are unavailable in Nostr mode.
 - Hidden relay override flags exist for lab/debug deployments, but normal users

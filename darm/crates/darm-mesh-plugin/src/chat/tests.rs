@@ -16,6 +16,7 @@ fn candidate(model: &str, node: &str) -> VirtualModelCandidate {
 
 fn invocation(request: Value, candidates: Vec<VirtualModelCandidate>) -> VirtualModelInvocation {
     VirtualModelInvocation {
+        turn_id: None,
         request,
         candidates,
         response_adapter: String::new(),

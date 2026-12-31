@@ -279,7 +279,12 @@ mod tests {
             assert!(!path.exists(), "damaged file moved aside");
             assert_eq!(std::fs::read(&aside).unwrap(), bytes, "evidence kept");
             // The fresh council saves over the old path from now on.
-            state.await_outcome(decision_id("team", "a"), "where is the runbook", trace(), 1_000);
+            state.await_outcome(
+                decision_id("team", "a"),
+                "where is the runbook",
+                trace(),
+                1_000,
+            );
             state.save();
             assert!(path.exists());
             std::fs::remove_file(&aside).unwrap();

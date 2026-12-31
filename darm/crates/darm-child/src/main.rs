@@ -1,14 +1,15 @@
 //! `darm-child`: nest models inside `darm` as council children.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use darm_child::gateway::Serving;
 use darm_child::library::{Converter, Library, Outtype, Source};
 use darm_child::node_api::Node;
-use darm_child::studio::{Settings, Studio};
+use darm_child::studio::{Settings, Studio, asked_to_stop};
 use darm_council::children::Child;
 use darm_council::roster::Rank;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 #[derive(Parser)]
 #[command(name = "darm-child", version, about)]
@@ -201,29 +202,31 @@ fn run(cli: Cli) -> Result<(), String> {
             llama_server,
             port,
             threads,
-        } => run_server(library.server(&llama_server, port, threads)?),
+        } => serve(library, llama_server, port, threads),
         Action::Studio(args) => studio(&dir, args),
     }
 }
 
-/// Become llama-server, so stopping this process stops it.
-#[cfg(unix)]
-fn run_server(mut command: std::process::Command) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    let error = command.exec();
-    Err(format!("could not start llama-server: {error}"))
-}
-
-#[cfg(not(unix))]
-fn run_server(mut command: std::process::Command) -> Result<(), String> {
-    let status = command
-        .status()
-        .map_err(|e| format!("could not start llama-server: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("llama-server stopped ({status})"))
-    }
+/// Serve until asked to stop, or until llama-server stops by itself.
+fn serve(
+    library: Library,
+    llama_server: PathBuf,
+    port: u16,
+    threads: Option<usize>,
+) -> Result<(), String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let command = move |port| library.server(&llama_server, port, threads);
+        let mut serving = Serving::start(port, Stdio::inherit, command).await?;
+        let process = serving.process();
+        tokio::select! {
+            status = process.wait() => {
+                let status = status.map_err(|e| e.to_string())?;
+                Err(format!("llama-server stopped ({status})"))
+            }
+            () = asked_to_stop() => process.kill().await.map_err(|e| e.to_string()),
+        }
+    })
 }
 
 fn studio(dir: &std::path::Path, args: StudioArgs) -> Result<(), String> {

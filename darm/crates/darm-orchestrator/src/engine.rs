@@ -810,6 +810,14 @@ impl Orchestrator {
     }
 
     /// Namespace a run stores its outputs in.
+    /// Whether this task's output is a sub-plan ([`Self::complete_plan`]).
+    pub fn is_supervisor(&self, run: &RunId, task: &TaskId) -> bool {
+        let found = self.run_index(run).map(|i| &self.runs[i]);
+        found
+            .and_then(|r| r.tasks.get(r.task_index(task)?))
+            .is_some_and(|t| matches!(t.spec.kind, TaskKind::Plan { .. }))
+    }
+
     pub fn run_namespace(&self, run: &RunId) -> Option<String> {
         self.runs
             .get(self.run_index(run)?)

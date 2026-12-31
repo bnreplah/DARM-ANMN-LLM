@@ -1,9 +1,11 @@
+use super::cancellation::cancel_upstream_if_client_disconnected;
 use super::common::{
     ResponseRetryPolicy, RouteAttemptLoggingContext, RouteAttemptResult,
     retryable_route_result_from_error,
 };
 use super::dispatch::{RelayAttemptContext, relay_attempted_response};
 use super::probe::probe_http_response;
+use super::routing::{ProbeOutcome, probe_with_downstream_disconnect};
 use crate::logging::OpenAiRouteObserver;
 use crate::network::openai::client_stream::ClientStream;
 use crate::network::openai::request_normalize::ResponseAdapter;
@@ -112,8 +114,12 @@ async fn route_http_endpoint_attempt_after_forward(
     response_adapter: ResponseAdapter,
     route_observer: OpenAiRouteObserver<'_>,
 ) -> RouteAttemptResult {
-    match probe_http_response(upstream).await {
-        Ok(probe) => {
+    match probe_with_downstream_disconnect(tcp_stream, probe_http_response(upstream)).await {
+        ProbeOutcome::ClientDisconnected => {
+            cancel_upstream_if_client_disconnected(RouteAttemptResult::ClientDisconnected, upstream)
+                .await
+        }
+        ProbeOutcome::Response(Ok(probe)) => {
             let result = relay_attempted_response(
                 tcp_stream,
                 upstream,
@@ -129,12 +135,9 @@ async fn route_http_endpoint_attempt_after_forward(
                 response_adapter,
             )
             .await;
-            if matches!(result, RouteAttemptResult::ClientDisconnected) {
-                let _ = upstream.shutdown().await;
-            }
-            result
+            cancel_upstream_if_client_disconnected(result, upstream).await
         }
-        Err(err) => {
+        ProbeOutcome::Response(Err(err)) => {
             tracing::warn!(
                 "API proxy: failed to read response from external endpoint {}: {}",
                 base_url,
@@ -306,6 +309,58 @@ fn rewrite_http_request_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    /// The endpoint has not said a word yet, so only the watch on the client
+    /// can stop it from working the answer out.
+    #[tokio::test]
+    async fn a_silent_endpoint_is_cancelled_when_the_client_disconnects() {
+        let endpoint = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint_address = endpoint.local_addr().unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let endpoint_task = tokio::spawn(async move {
+            let (mut peer, _) = endpoint.accept().await.unwrap();
+            ready_tx.send(()).unwrap();
+            let mut bytes = [0u8; 1];
+            timeout(Duration::from_secs(2), peer.read(&mut bytes))
+                .await
+                .expect("cancellation must reach the endpoint")
+                .expect("the endpoint sees an orderly close")
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (client, _) = listener.accept().await.unwrap();
+            let mut client: ClientStream = client.into();
+            let mut upstream = ClientStream::connect(endpoint_address.to_string())
+                .await
+                .unwrap();
+            route_http_endpoint_attempt_after_forward(
+                &mut client,
+                &mut upstream,
+                "http://127.0.0.1/",
+                RequestId::new(),
+                ResponseRetryPolicy::next_target_available(false),
+                ResponseAdapter::None,
+                OpenAiRouteObserver::default(),
+            )
+            .await
+        });
+        let client = TcpStream::connect(address).await.unwrap();
+        ready_rx.await.unwrap();
+        client.set_zero_linger().unwrap();
+        drop(client);
+        let result = timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the route must notice a reset promptly")
+            .unwrap();
+        assert_eq!(result, RouteAttemptResult::ClientDisconnected);
+        assert_eq!(endpoint_task.await.unwrap(), 0);
+    }
 
     #[test]
     fn external_endpoint_target_only_accepts_openai_inference_routes() {

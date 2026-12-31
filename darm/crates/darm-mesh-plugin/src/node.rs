@@ -1002,6 +1002,10 @@ impl DarmNode {
         let mut out = Vec::new();
         match message {
             Wire::MemoryAnnounce { ids } if memory_gossip => {
+                // The peer was away when these were forgotten.
+                for tombstone in self.memory.forgotten(&ids, MAX_REQUEST_IDS) {
+                    out.push(Outbound::to(source, Wire::Tombstone { tombstone }));
+                }
                 let mut missing = self.memory.missing(&ids);
                 missing.truncate(MAX_REQUEST_IDS);
                 if !missing.is_empty() {

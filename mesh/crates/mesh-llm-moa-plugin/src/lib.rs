@@ -302,6 +302,7 @@ where
             break;
         }
         let request = HostInferenceRequest {
+            turn_id: None,
             model_id: candidate.model_id.clone(),
             target_node_id: candidate.target_node_id.clone(),
             request: invocation.request.clone(),
@@ -478,6 +479,7 @@ impl moa::ModelBackend for HostBackend {
         let response = self
             .context
             .infer(HostInferenceRequest {
+                turn_id: None,
                 model_id: model.to_string(),
                 target_node_id: self.target_node_id.clone(),
                 request,
@@ -632,6 +634,7 @@ mod tests {
         candidates: Vec<mesh_llm_plugin::VirtualModelCandidate>,
     ) -> VirtualModelInvocation {
         VirtualModelInvocation {
+            turn_id: None,
             request: json!({"messages": [{"role": "user", "content": "hi"}]}),
             candidates,
             response_adapter: String::new(),

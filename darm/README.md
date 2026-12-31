@@ -55,6 +55,7 @@ protocol spec for other implementations) live in the companion repository
 |---|---|
 | Join a network with my phone, laptop or server | the [join page](https://bnreplah.github.io/DARM-ANMN-LLM/join/): it finds the network, builds your starter kit and has the setup steps |
 | Build it, run a network on one machine, publish the site, run every test | [`docs/DEVELOPER-SETUP.md`](docs/DEVELOPER-SETUP.md) |
+| Set up a council of several models, step by step, and give agents plans | [`docs/GUIDE.md`](docs/GUIDE.md) |
 | Run one node with my own model or API key | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) |
 | Understand the archive URL | below, and [DEVELOPER-SETUP section 2](docs/DEVELOPER-SETUP.md#2-the-archive-url-explained) |
 

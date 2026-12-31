@@ -114,6 +114,8 @@ chrono = { version = "0.4", features = ["serde"] }
 httparse = "1"
 http = "1"
 http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-stream = "0.1"
 crossterm = "0.29"
 url = "2"

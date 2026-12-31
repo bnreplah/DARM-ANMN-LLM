@@ -34,6 +34,10 @@ pub struct VirtualModelInvocation {
     pub candidates: Vec<VirtualModelCandidate>,
     #[serde(default)]
     pub response_adapter: String,
+    /// Names this turn. Copy it to the turn's [`HostInferenceRequest`]s, so
+    /// that they stop when the caller leaves. Older hosts do not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -57,6 +61,10 @@ pub struct HostInferenceRequest {
     pub request: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// The turn this call is made for. The host refuses it once the turn's
+    /// caller has left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

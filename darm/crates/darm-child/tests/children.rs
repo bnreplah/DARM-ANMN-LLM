@@ -65,6 +65,10 @@ fn a_child_is_added_verified_served_from_its_own_file_and_removed() {
         args.windows(2).any(|a| a == ["--cache-ram", "0"]),
         "past prompts must not pile up in memory"
     );
+    assert!(
+        args.windows(2).any(|a| a == ["-b", "128"]),
+        "a model must be stoppable while it reads a long prompt"
+    );
 
     let again = reopened.add(child("tiny"), &Source::Gguf(gguf.clone()), None);
     assert!(again.is_err(), "names are unique");

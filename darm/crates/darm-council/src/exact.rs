@@ -72,6 +72,7 @@ impl Exact {
                 let power = u32::try_from(b.num).ok()?;
                 Self::new(a.num.checked_pow(power)?, a.den.checked_pow(power)?)
             }
+            Op::PercentOf => a.apply(Op::Mul, b)?.apply(Op::Div, Self::new(100, 1)?),
         }
     }
 
@@ -98,6 +99,7 @@ impl std::fmt::Display for Exact {
     /// An integer, a finite decimal, or a rounded decimal with its fraction.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let sign = if self.num < 0 { "-" } else { "" };
+        const SHOWN: u128 = 1_000_000;
         let num = self.num.unsigned_abs();
         let den = self.den.unsigned_abs();
         let mut rest = num % den;
@@ -114,12 +116,13 @@ impl std::fmt::Display for Exact {
             write!(f, "{sign}{whole}")
         } else if rest == 0 {
             write!(f, "{sign}{whole}.{decimals}")
+        } else if let Some(scaled) = num.checked_mul(SHOWN) {
+            let up = u128::from(scaled % den >= den - scaled % den);
+            let near = scaled / den + up;
+            let (whole, part) = (near / SHOWN, near % SHOWN);
+            write!(f, "{sign}{num}/{den} (about {sign}{whole}.{part:06})")
         } else {
-            write!(
-                f,
-                "{sign}{num}/{den} (about {sign}{whole}.{})",
-                &decimals[..6]
-            )
+            write!(f, "{sign}{num}/{den}")
         }
     }
 }
@@ -131,6 +134,8 @@ enum Op {
     Mul,
     Div,
     Pow,
+    /// `15% of 80`, which is one value wherever it stands.
+    PercentOf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,13 +161,14 @@ const OPENINGS: [&str; 11] = [
     "the value of ",
 ];
 
-/// Phrases as symbols, longest first where one contains another.
+/// Phrases as symbols, longest first where one contains another. A percentage
+/// has no symbol of its own, since `%` can also mean the remainder.
 const PHRASES: [(&str, &str); 12] = [
     (" to the power of ", " ^ "),
     (" multiplied by ", " * "),
     (" divided by ", " / "),
-    (" percent of ", " / 100 * "),
-    ("% of ", " / 100 * "),
+    (" percent of ", " \u{1} "),
+    ("% of ", " \u{1} "),
     (" squared", " ^ 2 "),
     (" cubed", " ^ 3 "),
     (" times ", " * "),
@@ -173,7 +179,7 @@ const PHRASES: [(&str, &str); 12] = [
 ];
 
 fn expression(question: &str) -> Option<String> {
-    if question.chars().count() > MAX_CHARS {
+    if question.chars().count() > MAX_CHARS || question.contains('\u{1}') {
         return None;
     }
     let mut text = question.trim().to_lowercase();
@@ -222,6 +228,7 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
             '*' | '\u{d7}' => Token::Op(Op::Mul),
             '/' | '\u{f7}' => Token::Op(Op::Div),
             '^' => Token::Op(Op::Pow),
+            '\u{1}' => Token::Op(Op::PercentOf),
             _ => return None,
         };
         plain |= matches!(op, Token::Op(_)) && (spaced || !matches!(c, '-' | '/'));
@@ -270,7 +277,7 @@ impl Parser {
             return Exact::new(value.num.checked_neg()?, value.den);
         }
         let base = self.atom()?;
-        match self.take(&[Op::Pow]) {
+        match self.take(&[Op::Pow, Op::PercentOf]) {
             Some(op) => base.apply(op, self.signed()?),
             None => Some(base),
         }

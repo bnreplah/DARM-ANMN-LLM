@@ -1071,3 +1071,63 @@ fn error_text_does_not_echo_untrusted_input() {
     let err = bad.validate(&OrchLimits::default()).unwrap_err();
     assert!(!err.to_string().contains(secret));
 }
+
+/// The operator may narrow the grants between restarts: old runs stay
+/// readable, and unfinished ones lose what was withdrawn.
+#[test]
+fn withdrawn_grants_are_lost_on_replay_but_do_not_break_the_journal() {
+    let journal = SharedJournal::default();
+    let mut own = tool("own", "darm_context_resolve", &["a"]);
+    own.grants = Some(plan_grants());
+    own.on_fail = Some(OnFail::Continue);
+    let mut o = orch_with(OrchLimits::default(), Box::new(journal.clone()));
+    let run = start(&mut o, plan(vec![llm("a", &[]), own]));
+    o.poll(0);
+    drop(o);
+
+    let left: Vec<Capability> = plan_grants()
+        .into_iter()
+        .filter(|cap| !matches!(cap, Capability::Tool { .. }))
+        .collect();
+    let mut again = Orchestrator::new(
+        OrchLimits::default(),
+        Box::new(DefaultPolicy::conservative()),
+        Grants::new(left),
+        Budget::default(),
+        Box::new(journal.clone()),
+    );
+    assert_eq!(again.recover(10).unwrap(), 1);
+    assert_eq!(again.poll(10).len(), 1, "the model call is still allowed");
+    let next = again
+        .complete(run, &tid("a"), 2, ok_output("a"), 11)
+        .unwrap();
+    assert!(next.is_empty());
+    assert!(matches!(
+        task_state(&again, run, "own"),
+        TaskState::Failed(_)
+    ));
+}
+
+#[test]
+fn a_last_task_that_overruns_the_budget_fails_the_run() {
+    let mut p = plan(vec![llm("a", &[])]);
+    p.budget = Some(Budget {
+        max_ctx_bytes_written: 2_000,
+        ..Budget::default()
+    });
+    let mut o = orch();
+    let run = start(&mut o, p);
+    assert_eq!(o.poll(0).len(), 1);
+    let big = EffectResult::Output {
+        output: cref("a"),
+        summary: "s".into(),
+        cost: Cost {
+            llm_calls: 1,
+            ctx_bytes: 9_046,
+            ..Cost::default()
+        },
+    };
+    o.complete(run, &tid("a"), 1, big, 1).unwrap();
+    let state = o.status(&run).unwrap().state;
+    assert!(matches!(state, RunState::Failed(ref why) if why.contains("budget")));
+}

@@ -9,7 +9,7 @@ use darm_council::evidence::Trial;
 use mesh_llm_plugin::VirtualModelInvocation;
 use std::sync::Mutex as StdMutex;
 
-fn shared(mode: CouncilMode) -> SharedNode {
+pub(super) fn shared(mode: CouncilMode) -> SharedNode {
     let mut config = DarmConfig::default();
     config.council.mode = mode;
     config.council.audit_milli = 0;
@@ -19,14 +19,14 @@ fn shared(mode: CouncilMode) -> SharedNode {
     ))
 }
 
-fn candidates(models: &[&str]) -> Vec<VirtualModelCandidate> {
+pub(super) fn candidates(models: &[&str]) -> Vec<VirtualModelCandidate> {
     models
         .iter()
         .map(|m| serde_json::from_value(json!({"model_id": m})).unwrap())
         .collect()
 }
 
-fn completion(text: &str) -> HostInferenceResponse {
+pub(super) fn completion(text: &str) -> HostInferenceResponse {
     HostInferenceResponse {
         status_code: 200,
         body: json!({
@@ -38,7 +38,7 @@ fn completion(text: &str) -> HostInferenceResponse {
 }
 
 /// Answers by model; reviews by putting the answer mentioning 9443 first.
-fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
+pub(super) fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
     let last = request.request["messages"]
         .as_array()
         .and_then(|m| m.last())
@@ -69,12 +69,13 @@ fn host(request: &HostInferenceRequest) -> HostInferenceResponse {
     }
 }
 
-type Log = Arc<StdMutex<Vec<String>>>;
+pub(super) type Log = Arc<StdMutex<Vec<String>>>;
 
 async fn turn(node: &SharedNode, request: Value, models: &[&str]) -> (VirtualModelResponse, Log) {
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request,
         candidates: candidates(models),
         response_adapter: String::new(),
@@ -97,7 +98,7 @@ fn ask_port(council: Option<bool>) -> Value {
     request
 }
 
-fn header<'a>(response: &'a VirtualModelResponse, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(response: &'a VirtualModelResponse, name: &str) -> Option<&'a str> {
     response
         .headers
         .iter()
@@ -245,6 +246,7 @@ async fn routed(
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request: json!({
             "messages": [{"role": "user", "content": "which port is the gateway on?"}],
             "darm": {"namespace": namespace, "recall": false},
@@ -355,6 +357,7 @@ async fn sum(node: &SharedNode, messages: Value) -> (VirtualModelResponse, usize
     let calls = Arc::new(StdMutex::new(0));
     let seen = Arc::clone(&calls);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request: json!({"messages": messages, "darm": {"recall": false}}),
         candidates: candidates(&["bitnet-a", "bitnet-b", "judge"]),
         response_adapter: String::new(),
@@ -386,6 +389,13 @@ async fn arithmetic_is_computed_unless_the_request_asks_for_more() {
             .contains("exact")
     );
     assert_eq!(node.lock().unwrap().router.len(), 0);
+    let earlier = json!([
+        {"role": "user", "content": "All numbers are in base 8."},
+        {"role": "assistant", "content": "Understood."},
+        ask,
+    ]);
+    let (_, calls) = sum(&node, earlier).await;
+    assert!(calls > 0, "81 would be wrong here");
 }
 
 #[tokio::test]

@@ -311,6 +311,29 @@ fn forget_revokes_on_ledger_and_tombstones_peers() {
 }
 
 #[test]
+fn a_peer_that_was_offline_learns_what_was_forgotten() {
+    let config = || validator_config(&[1, 2], true);
+    let mut nodes = [node(1, config()), node(2, config())];
+    let (id, out) = nodes[0]
+        .remember_exchange("where is the key", "under the mat", "m", "default", NOW)
+        .unwrap();
+    pump(&mut nodes, out.into_iter().map(|o| (0, o)).collect(), NOW);
+    assert!(nodes[1].memory().get(&id).is_some());
+    // The second node is away: it gets nothing of this.
+    drop(nodes[0].forget(&id, NOW + 1).unwrap());
+    assert!(nodes[1].memory().get(&id).is_some());
+
+    let back = nodes[1].on_peer_up("peer0", NOW + 2);
+    pump(
+        &mut nodes,
+        back.into_iter().map(|o| (1, o)).collect(),
+        NOW + 2,
+    );
+    assert!(nodes[1].memory().get(&id).is_none());
+    assert!(nodes[0].memory().get(&id).is_none(), "and never comes back");
+}
+
+#[test]
 fn persistent_node_reopens_with_same_identity_and_chain() {
     let dir = tempfile::tempdir().unwrap();
     let config = DarmConfig {
