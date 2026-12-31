@@ -177,7 +177,12 @@ pub fn expand_text(
                 report.denied = report.denied.saturating_add(1);
                 out.push_str(&placeholder(r, "denied"));
             }
-            Outcome::Other(code) => out.push_str(&placeholder(r, code)),
+            Outcome::Other(code) => {
+                if code == "notfound" && report.missing.len() < MAX_MISSING_LISTED {
+                    report.missing.push(r.id);
+                }
+                out.push_str(&placeholder(r, code));
+            }
         }
     }
     out.push_str(text.get(last..).unwrap_or(""));

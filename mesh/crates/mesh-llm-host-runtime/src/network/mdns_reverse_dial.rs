@@ -11,7 +11,8 @@
 //! its mDNS advert (additive `ep_addr` TXT key), and every node periodically
 //! browses the LAN and dials back any advertised peer it is not already
 //! connected to. Whichever direction succeeds first wins; `connect_to_peer`
-//! is idempotent and skips peers that are already connected.
+//! is idempotent and skips peers that are already connected. Peers that
+//! advertise a different mesh are left alone.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -50,8 +51,12 @@ async fn reverse_dial_tick(
 ) {
     let discovered = browse_lan(node, mesh_name, region).await;
     let connected: HashSet<iroh::EndpointId> = node.connected_peer_ids().await;
+    let mesh_id = node.mesh_id().await;
 
     for mesh_advert in &discovered {
+        if !may_share_mesh(mesh_id.as_deref(), mesh_advert.listing.mesh_id.as_deref()) {
+            continue;
+        }
         if let Some(addr) = dial_target(mesh_advert, self_id, &connected) {
             dial_back(node, addr).await;
         }
@@ -91,6 +96,13 @@ async fn browse_lan(
     }
 }
 
+/// Whether an advertised peer may be in our mesh. Another mesh on the same LAN
+/// is never joined unasked. An unknown id is allowed, as in the LAN beacon, so
+/// that a joiner can be reached before it has learned the mesh's id.
+fn may_share_mesh(ours: Option<&str>, theirs: Option<&str>) -> bool {
+    ours.zip(theirs).is_none_or(|(ours, theirs)| ours == theirs)
+}
+
 /// Returns the peer's advertised dial-back address if it is a new peer worth
 /// dialing (not ourselves, not already connected, and carrying an `ep_addr`).
 fn dial_target(
@@ -115,5 +127,18 @@ async fn dial_back(node: &mesh::Node, addr: iroh::EndpointAddr) {
             "mDNS reverse-dial to {} failed (will retry): {err}",
             addr.id.fmt_short()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_share_mesh;
+
+    #[test]
+    fn another_mesh_on_the_lan_is_not_dialed() {
+        assert!(!may_share_mesh(Some("home"), Some("neighbour")));
+        assert!(may_share_mesh(Some("home"), Some("home")));
+        assert!(may_share_mesh(Some("home"), None), "a joiner");
+        assert!(may_share_mesh(None, Some("home")), "joining ourselves");
     }
 }

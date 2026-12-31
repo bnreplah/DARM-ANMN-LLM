@@ -169,6 +169,8 @@ pub fn router(node: SharedNode) -> OperationRouter {
                             "id": hit.id,
                             "score": hit.score,
                             "similarity": hit.similarity,
+                            "usefulness": hit.usefulness,
+                            "outcomes": hit.outcomes,
                             "tier": hit.tier,
                             "finalized": hit.finalized,
                             "author": hit.record.author,

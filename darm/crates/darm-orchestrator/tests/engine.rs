@@ -1112,7 +1112,7 @@ fn withdrawn_grants_are_lost_on_replay_but_do_not_break_the_journal() {
 fn a_last_task_that_overruns_the_budget_fails_the_run() {
     let mut p = plan(vec![llm("a", &[])]);
     p.budget = Some(Budget {
-        max_ctx_bytes_written: 200,
+        max_ctx_bytes_written: 2_000,
         ..Budget::default()
     });
     let mut o = orch();
