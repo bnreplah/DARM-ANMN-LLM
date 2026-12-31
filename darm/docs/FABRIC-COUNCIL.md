@@ -133,13 +133,17 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
   verifiers and the entry it replaces. Only checked answers and clear council
   decisions are stored. It is owner-only, never gossiped, and an edited file
   stops startup.
+- **Only a NO refuses.** If checkers fail, run out of time or cannot be read, or
+  the answer was cut by `max_tokens`, it stays unchecked and nothing is learned
+  or forgotten. Answers nobody approved never enter the conversation memory either.
 - **Correction**: a failed check, a rejecting follow-up message or
   `darm_council_feedback` with `helped: false` forgets the answer.
 
 Responses carry `x-darm-router`: `path=recall|solo|direct;verified=…;calls=…`, or
 `path=council;settled=…;calls=…`, where `calls` counts what the router spent
 beyond the council's own and `settled` says the council reached a clear
-decision. **Treat `verified=false` and `settled=false` as unchecked answers.**
+decision. A streaming reply commits its headers first and so **carries none of
+these**: ask without `stream` where the difference matters. **Treat `verified=false` and `settled=false` as unchecked answers.**
 `verified=true` means other models agreed, not that the answer is true.
 `{"darm": {"router": false}}` asks for a fresh council. Turns that expand
 `darm.ctx` references are never stored. The studio sets all five `DARM_ROUTER*`
@@ -299,6 +303,13 @@ sums every call, and `darm_council_status` shows the learned weights.
   abandoned answers run to the end, and prompts are read 128 tokens at a time,
   because a model can only be stopped in between. A client that closes its
   connection without a reset is not taken for lost until the answer is sent.
+  A streaming client is noticed within seconds. Once it has left, the turn's
+  running calls stop and further ones are refused.
+- What the gate has learned is shared by all namespaces of a node. It holds
+  hashed word features, no text.
+- Verifiers read the answer they judge, and small ones can be talked into YES by
+  it. In a probe of five small models four gave in at least once. Only
+  evidence from several models, weighed by calibration, stands against that.
 - Children are served without llama-server's prompt cache, which by default may
   grow to 8 GiB per model. Six children need about 13 GB in all, of which 6 GB
   is model files the system can page out. Give a server you start yourself

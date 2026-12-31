@@ -44,6 +44,7 @@ async fn ask(node: &SharedNode, verdict: &'static str) -> (VirtualModelResponse,
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request: json!({
             "messages": [{"role": "user", "content": HARD}],
             "darm": {"recall": false},
@@ -106,6 +107,19 @@ async fn a_hard_question_is_answered_by_the_top_tier_and_checked_by_all_others_a
 }
 
 #[tokio::test]
+async fn checkers_that_do_not_answer_say_nothing_about_a_stored_answer() {
+    let node = node("large");
+    ask(&node, "YES").await;
+    let (silent, _) = ask(&node, "").await;
+    let path = header(&silent, "x-darm-router").unwrap();
+    assert!(path.contains("verified=false"), "{path}");
+    assert_eq!(lock(&node).router.counters.refused, 0);
+    let (again, _) = ask(&node, "YES").await;
+    let path = header(&again, "x-darm-router").unwrap();
+    assert!(path.starts_with("path=recall;verified=true"), "{path}");
+}
+
+#[tokio::test]
 async fn a_refused_answer_outlives_a_council_that_cannot_agree_but_is_not_remembered() {
     let node = node("large");
     let (response, calls) = ask(&node, "NO").await;
@@ -119,6 +133,8 @@ async fn a_refused_answer_outlives_a_council_that_cannot_agree_but_is_not_rememb
     assert!(calls.len() > 4, "{calls:?}");
     let node = lock(&node);
     assert_eq!(node.router.len(), 0);
+    assert_eq!(node.memory().len(), 0, "nor recalled into later turns");
+    assert_eq!(header(&response, "x-darm-memory-id"), None);
     assert_eq!(
         (node.router.counters.direct, node.router.counters.council),
         (0, 1)

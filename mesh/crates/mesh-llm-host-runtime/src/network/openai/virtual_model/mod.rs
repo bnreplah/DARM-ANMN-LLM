@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 mod abandonable_call;
 mod exchange_admission;
+mod open_turns;
 mod progress;
 mod stream_adapters;
 
@@ -66,8 +67,16 @@ impl InferenceRpcBridge {
         );
         let body = serde_json::to_vec(&request.request).map_err(internal)?;
         let call = abandonable_call::chat(self.api_port, request.target_node_id.as_deref(), body);
-        let response = tokio::time::timeout(timeout, call)
-            .await
+        let call = tokio::time::timeout(timeout, call);
+        let response = match &request.turn_id {
+            Some(turn) => tokio::select! {
+                biased;
+                () = open_turns::over(turn) => return Err(internal("the caller has left")),
+                response = call => response,
+            },
+            None => call.await,
+        };
+        let response = response
             .map_err(|_| internal("inference timed out"))?
             .map_err(internal)?;
         let status_code = response.status().as_u16();
@@ -347,15 +356,19 @@ pub(crate) async fn try_handle_virtual_model(
         .collect::<std::collections::BTreeSet<_>>();
     let candidates =
         virtual_model_candidates(node, candidate_models, &virtual_ids, required_tokens).await;
-    let (input_json, requests_stream) =
-        match exchange_admission::prepare_invocation(request_body, candidates, response_adapter) {
-            Ok(value) => value,
-            Err(error) => {
-                let result =
-                    proxy::send_error_observed(tcp_stream, 500, &error, route_observer).await;
-                return VirtualModelDispatchResult::Responded(response_outcome(500, result));
-            }
-        };
+    let turn = open_turns::OpenTurn::begin();
+    let (input_json, requests_stream) = match exchange_admission::prepare_invocation(
+        request_body,
+        candidates,
+        response_adapter,
+        turn.id(),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            let result = proxy::send_error_observed(tcp_stream, 500, &error, route_observer).await;
+            return VirtualModelDispatchResult::Responded(response_outcome(500, result));
+        }
+    };
     let tcp_stream = match exchange_admission::admit_invocation(
         node,
         tcp_stream,

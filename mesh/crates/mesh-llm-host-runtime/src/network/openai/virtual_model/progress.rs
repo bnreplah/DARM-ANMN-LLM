@@ -54,10 +54,17 @@ where
 {
     match plan {
         Some(plan) => plan.run(stream, work).await,
-        None => match work.await {
-            Ok(response) => Driven::Buffered { stream, response },
-            Err(error) => Driven::WorkFailed { stream, error },
-        },
+        None => {
+            let result = tokio::select! {
+                biased;
+                _ = stream.wait_for_response_disconnect() => return Driven::ClientGone,
+                result = work => result,
+            };
+            match result {
+                Ok(response) => Driven::Buffered { stream, response },
+                Err(error) => Driven::WorkFailed { stream, error },
+            }
+        }
     }
 }
 
@@ -84,7 +91,8 @@ pub(super) enum Driven {
     /// The turn failed after the head was committed; the error was delivered
     /// in-band and only the outcome is left to record.
     FailedAfterCommit { reason: &'static str },
-    /// A write failed; the caller is gone and there is nothing left to write.
+    /// A write failed or the connection was reset; the caller is gone and there
+    /// is nothing left to write.
     ClientGone,
 }
 

@@ -312,8 +312,8 @@ pub(crate) struct Routed {
     pub(crate) council: Option<String>,
     /// `x-darm-router` header value when the decision router chose the path.
     pub(crate) router: Option<String>,
-    /// A stored answer, already remembered when it was first given.
-    pub(crate) replayed: bool,
+    /// Not to be remembered: stored or computed already, or nobody approved it.
+    pub(crate) passing: bool,
     /// Set by a council that reached a clear decision.
     pub(crate) settled: Option<council_turn::Settled>,
 }
@@ -418,6 +418,7 @@ where
         }
         let started = Instant::now();
         let attempt = HostInferenceRequest {
+            turn_id: None,
             model_id: route.model.clone(),
             target_node_id: (!route.node.is_empty()).then(|| route.node.clone()),
             request: request.clone(),
@@ -455,7 +456,7 @@ where
             ok,
             council: None,
             router: None,
-            replayed: false,
+            passing: false,
             settled: None,
         });
     }
@@ -476,7 +477,7 @@ fn learn(
         ok,
         council,
         router,
-        replayed,
+        passing,
         settled: _,
     } = routed;
     let mut node = lock(node);
@@ -501,7 +502,7 @@ fn learn(
     }
     if ok
         && options.remember
-        && !replayed
+        && !passing
         && let (Some(user), Some(answer)) = (query, assistant_text(&response.body))
     {
         match node.remember_exchange(user, &answer, &route.model, &options.namespace, now_ms()) {

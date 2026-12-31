@@ -75,6 +75,7 @@ async fn turn(node: &SharedNode, request: Value, models: &[&str]) -> (VirtualMod
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request,
         candidates: candidates(models),
         response_adapter: String::new(),
@@ -245,6 +246,7 @@ async fn routed(
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request: json!({
             "messages": [{"role": "user", "content": "which port is the gateway on?"}],
             "darm": {"namespace": namespace, "recall": false},
@@ -355,6 +357,7 @@ async fn sum(node: &SharedNode, messages: Value) -> (VirtualModelResponse, usize
     let calls = Arc::new(StdMutex::new(0));
     let seen = Arc::clone(&calls);
     let invocation = VirtualModelInvocation {
+        turn_id: None,
         request: json!({"messages": messages, "darm": {"recall": false}}),
         candidates: candidates(&["bitnet-a", "bitnet-b", "judge"]),
         response_adapter: String::new(),
@@ -386,6 +389,13 @@ async fn arithmetic_is_computed_unless_the_request_asks_for_more() {
             .contains("exact")
     );
     assert_eq!(node.lock().unwrap().router.len(), 0);
+    let earlier = json!([
+        {"role": "user", "content": "All numbers are in base 8."},
+        {"role": "assistant", "content": "Understood."},
+        ask,
+    ]);
+    let (_, calls) = sum(&node, earlier).await;
+    assert!(calls > 0, "81 would be wrong here");
 }
 
 #[tokio::test]

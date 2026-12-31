@@ -240,6 +240,7 @@ where
         .map(|call| {
             let member = &call.member;
             let attempt = HostInferenceRequest {
+                turn_id: None,
                 model_id: member.model.clone(),
                 target_node_id: (!member.node.is_empty()).then(|| member.node.clone()),
                 request: body(request, &call.prompt),
@@ -381,7 +382,7 @@ fn finish(
         ok: true,
         council: Some(header),
         router: None,
-        replayed: false,
+        passing: settled.is_none(),
         settled,
     })
 }

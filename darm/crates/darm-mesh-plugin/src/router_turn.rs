@@ -56,7 +56,7 @@ async fn check<F, Fut>(
     deadline: Instant,
     spent: &mut Spent,
     infer: &mut F,
-) -> bool
+) -> Checked
 where
     F: FnMut(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
@@ -69,8 +69,12 @@ where
         together,
     } = judges;
     // Arithmetic is checked by doing it.
-    if let Some(value) = exact::solve(turn.topic) {
-        return value.agrees(answer);
+    if let Some(value) = exact::solve(turn.topic).filter(|_| stands_alone(turn.request)) {
+        return if value.agrees(answer) {
+            Checked::Approved(Vec::new())
+        } else {
+            Checked::Refused
+        };
     }
     let seed = lock(node).council.seed(turn.topic);
     let nonce: String = seed[..6].iter().map(|b| format!("{b:02x}")).collect();
@@ -109,10 +113,34 @@ where
             spent.responses.push(response);
         }
         if let Some(passed) = knows.settle(panel, &asked, stages.peek().is_none()) {
-            return passed;
+            return Checked::from(passed, &asked);
         }
     }
-    false
+    Checked::from(false, &asked)
+}
+
+/// What the verifiers made of an answer.
+enum Checked {
+    /// Approved, by these members.
+    Approved(Vec<String>),
+    /// At least one said no.
+    Refused,
+    /// Not approved, but nobody said no: they failed, ran out of time or the
+    /// caller left. Says nothing about the answer.
+    Unknown,
+}
+
+impl Checked {
+    fn from(passed: bool, asked: &[(Member, Option<bool>)]) -> Self {
+        let said = |wanted| asked.iter().filter(move |(_, v)| *v == Some(wanted));
+        if passed {
+            Self::Approved(said(true).map(|(member, _)| member.key()).collect())
+        } else if said(false).next().is_some() {
+            Self::Refused
+        } else {
+            Self::Unknown
+        }
+    }
 }
 
 /// Hold the decision for feedback, as council decisions are.
@@ -184,20 +212,30 @@ fn replay(turn: &Turn<'_>, stored: &Decision, spent: &Spent, node: &SharedNode) 
             header("recall", true, calls),
             id.to_hex()
         )),
-        replayed: true,
+        passing: true,
         settled: None,
     }
+}
+
+fn is_role(message: &Value, wanted: &[&str]) -> bool {
+    let role = message.get("role").and_then(Value::as_str);
+    role.is_some_and(|role| wanted.contains(&role))
+}
+
+/// Nobody has spoken before, so no earlier turn ("numbers are in base 8")
+/// changes what the question means.
+fn stands_alone(request: &Value) -> bool {
+    let messages = request.get("messages").and_then(Value::as_array);
+    messages.is_some_and(|all| {
+        let spoken = |m: &&Value| !is_role(m, &["system", "developer"]);
+        all.iter().filter(spoken).count() == 1
+    })
 }
 
 /// Nothing in the request asks for more than the value: no instructions to
 /// follow, no output format, no tools.
 fn plain(request: &Value) -> bool {
     let absent = |key: &str| request.get(key).is_none_or(Value::is_null);
-    let instructed = |m: &Value| {
-        let role = m.get("role").and_then(Value::as_str);
-        !matches!(role, Some("user" | "assistant"))
-    };
-    let messages = request.get("messages").and_then(Value::as_array);
     [
         "response_format",
         "tools",
@@ -208,7 +246,9 @@ fn plain(request: &Value) -> bool {
     ]
     .iter()
     .all(|key| absent(key))
-        && messages.is_some_and(|all| !all.iter().any(instructed))
+        && stands_alone(request)
+        && request["messages"][0]["role"] == "user"
+        && request["messages"][1].is_null()
 }
 
 /// Answer arithmetic without a model.
@@ -232,7 +272,7 @@ fn computed(turn: &Turn<'_>, value: Exact, node: &SharedNode) -> Routed {
         council: None,
         router: Some(header("exact", true, 0)),
         // Cheaper to compute again than to remember.
-        replayed: true,
+        passing: true,
         settled: None,
     }
 }
@@ -319,12 +359,24 @@ where
         record,
         together: attempt.via == Via::Direct,
     };
-    let passed = !cut_short(&response.body)
-        && check(turn, &answer, judges, node, deadline, spent, infer).await;
-    let Attempt {
-        author, panel, via, ..
-    } = attempt;
+    let checked = if cut_short(&response.body) {
+        Checked::Unknown
+    } else {
+        check(turn, &answer, judges, node, deadline, spent, infer).await
+    };
+    let Attempt { author, via, .. } = attempt;
     let mut node = lock(node);
+    let refused = |author, answer, response| {
+        Err(Some(Box::new(Draft {
+            author,
+            answer,
+            response,
+        })))
+    };
+    if matches!(checked, Checked::Unknown) {
+        return refused(author, answer, response);
+    }
+    let passed = matches!(checked, Checked::Approved(_));
     if via == Via::Solo {
         // The gate learns what one small member can handle.
         let input = Trits::from_text(turn.topic);
@@ -334,14 +386,10 @@ where
     let (namespace, topic) = (turn.namespace, turn.topic);
     node.router
         .learn(namespace, topic, &author.family(), passed, now_ms());
-    if !passed {
+    let Checked::Approved(verified_by) = checked else {
         node.router.counters.refused += 1;
-        return Err(Some(Box::new(Draft {
-            author,
-            answer,
-            response,
-        })));
-    }
+        return refused(author, answer, response);
+    };
     let calls = spent.responses.len();
     let path = if via == Via::Direct {
         node.router.counters.direct += 1;
@@ -359,7 +407,7 @@ where
             author: author.key(),
             author_digest: author.digest.clone(),
             path: via,
-            verified_by: panel.members.iter().map(Member::key).collect(),
+            verified_by,
             calls,
             levels: 1,
             escalated: false,
@@ -381,7 +429,7 @@ where
         ok: true,
         council: None,
         router: Some(format!("{};id={}", header(path, true, calls), id.to_hex())),
-        replayed: false,
+        passing: false,
         settled: None,
     })
 }
@@ -416,7 +464,7 @@ fn unapproved(
             header("direct", false, calls),
             id.to_hex()
         )),
-        replayed: false,
+        passing: true,
         settled: None,
     }
 }
@@ -511,10 +559,12 @@ where
     let answer = assistant_text(&routed.response.body);
     // A council that got its sums wrong is not worth remembering.
     let wrong = exact::solve(&question)
+        .filter(|_| stands_alone(request))
         .zip(answer.as_deref())
         .is_some_and(|(value, answer)| !value.agrees(answer));
     if wrong {
         routed.settled = None;
+        routed.passing = true;
     }
     if let (Some(settled), Some(answer), false) =
         (routed.settled, answer, cut_short(&routed.response.body))
@@ -599,7 +649,8 @@ where
                 together: false,
             };
             let way = stored.author_family();
-            if check(&turn, answer, judges, node, deadline, &mut spent, infer).await {
+            let checked = check(&turn, answer, judges, node, deadline, &mut spent, infer).await;
+            if matches!(checked, Checked::Approved(_)) {
                 let mut held = lock(node);
                 held.router.recalled(key, now_ms());
                 held.router
@@ -607,11 +658,13 @@ where
                 drop(held);
                 return Some(replay(&turn, &stored, &spent, node));
             }
-            let mut node = lock(node);
-            node.router.counters.refused += 1;
-            node.router.revoke(key, now_ms());
-            node.router
-                .learn(turn.namespace, turn.topic, &way, false, now_ms());
+            if matches!(checked, Checked::Refused) {
+                let mut node = lock(node);
+                node.router.counters.refused += 1;
+                node.router.revoke(key, now_ms());
+                node.router
+                    .learn(turn.namespace, turn.topic, &way, false, now_ms());
+            }
         }
         (Route::Solo { author, panel }, _) => {
             let attempt = Attempt {

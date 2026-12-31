@@ -320,8 +320,11 @@ pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>)
                 Box::pin(async move {
                     let invocation: VirtualModelInvocation = request.arguments()?;
                     let infer_context = context.clone();
+                    // Lets the host stop the turn's calls when its caller leaves.
+                    let turn = invocation.turn_id.clone();
                     let (response, outbound) =
-                        chat::handle_with(invocation, Arc::clone(&node), ctx.clone(), |req| {
+                        chat::handle_with(invocation, Arc::clone(&node), ctx.clone(), |mut req| {
+                            req.turn_id.clone_from(&turn);
                             infer_context.infer(req)
                         })
                         .await;

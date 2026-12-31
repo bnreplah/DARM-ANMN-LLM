@@ -520,6 +520,7 @@ where
         "messages": [{"role": "user", "content": prompt}],
     });
     let attempt = HostInferenceRequest {
+        turn_id: None,
         model_id: model,
         target_node_id: None,
         request,
