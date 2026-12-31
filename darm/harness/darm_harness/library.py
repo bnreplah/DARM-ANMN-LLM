@@ -22,7 +22,7 @@ import json
 import re
 from pathlib import Path
 
-from .mesh import MeshClient
+from .mesh import MeshClient, MeshError
 from .tower import clean_text
 
 NAMESPACE = "harness2"
@@ -115,6 +115,12 @@ def push_library(
                 "share": share,
             },
         )
+        if share and res.get("scope", "mesh") != "mesh":
+            # Not marked as pushed, so a later sync can still share it.
+            raise MeshError(
+                "the node kept the lesson to itself; start it with DARM_SHARE=1 to share, "
+                "or sync without --share"
+            )
         ids.append(str(res.get("id", "")))
         pushed.add(key)
     state_file.write_text(json.dumps(sorted(pushed)), encoding="utf-8")

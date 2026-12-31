@@ -81,9 +81,31 @@ fn text(field: &str, value: &str, max: usize) -> Result<Value> {
     Ok(Value::String(value.to_string()))
 }
 
+/// Where the host of a URL ends.
+fn authority(rest: &str) -> &str {
+    rest.split(['/', '?', '#', '\\']).next().unwrap_or("")
+}
+
+/// `https://` with a host. A user part is refused: in
+/// `https://trusted.example@evil.example` the host is the second name.
+fn names_https_host(value: &str) -> bool {
+    value.strip_prefix("https://").is_some_and(|rest| {
+        let authority = authority(rest);
+        !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
+    })
+}
+
+/// `http://` to this machine and nothing that only looks like it.
+fn is_loopback(value: &str) -> bool {
+    value.strip_prefix("http://").is_some_and(|rest| {
+        let authority = authority(rest);
+        let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
+        matches!(host, "localhost" | "127.0.0.1") && port.parse::<u16>().is_ok()
+    })
+}
+
 fn https_url(field: &str, value: &str) -> Result<Value> {
-    let local = value.starts_with("http://localhost") || value.starts_with("http://127.0.0.1");
-    if !(value.starts_with("https://") || local) || value.chars().any(char::is_whitespace) {
+    if value.chars().any(char::is_whitespace) || !(names_https_host(value) || is_loopback(value)) {
         return Err(reject(format!("card field {field} must be an https URL")));
     }
     text(field, value, 2_048)

@@ -19,7 +19,13 @@ import sys
 from pathlib import Path
 
 from .mesh import MeshClient, MeshError
-from .roles import assign_roles, harness2_env, opencode_provider, shell_exports
+from .roles import (
+    VIRTUAL_MODELS,
+    assign_roles,
+    harness2_env,
+    opencode_provider,
+    shell_exports,
+)
 from .tower import (
     MAX_DEPTH,
     Budget,
@@ -66,6 +72,9 @@ def cmd_roles(args) -> int:
     if not roles.independent_judge:
         print("warning: the judge shares a model with the solver or improver; serve another "
               "model on the mesh for independent judging", file=sys.stderr)
+    elif roles.solver in VIRTUAL_MODELS:
+        print(f"warning: {roles.solver} may answer with any model, also the judge; use --no-darm "
+              "for a solver that is never its own judge", file=sys.stderr)
     return 0
 
 

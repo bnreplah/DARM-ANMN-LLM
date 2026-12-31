@@ -25,6 +25,8 @@ pub type SharedCtx = Arc<Mutex<CtxRuntime>>;
 
 /// Most namespaces that get their own cortex.
 const MAX_CORTEXES: usize = 64;
+/// Why `CtxRuntime::open` fails while another instance has the directory open.
+pub const VECTORS_BUSY: &str = "the vector database is already open";
 /// Most mesh peers remembered for replication.
 const MAX_PEERS: usize = 256;
 const MAX_GRANTS_FILE_BYTES: usize = 64 * 1024;
@@ -361,7 +363,10 @@ impl CtxRuntime {
         }
         .clamped();
         let vectors = VectorDb::open(dir.as_ref().map(|d| d.join("vector")), vector_limits)
-            .map_err(|_| "the vector database cannot be opened".to_string())?;
+            .map_err(|error| match error {
+                darm_vector::VectorError::Busy => VECTORS_BUSY.to_string(),
+                _ => "the vector database cannot be opened".to_string(),
+            })?;
         let limits = ContextLimits {
             max_blob_bytes: cfg.ctx_max_blob_bytes,
             max_total_bytes: cfg.ctx_max_total_mb.saturating_mul(1024 * 1024),

@@ -139,3 +139,19 @@ async fn a_model_call_that_fails_is_still_charged() {
     assert_eq!(done["usage"]["llm_calls"], 1);
     assert!(done["state"].as_str().unwrap().starts_with("failed"));
 }
+
+#[tokio::test]
+async fn a_restarted_plugin_waits_for_the_old_one_to_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::DarmConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    let old = crate::open_state(&config).await.unwrap();
+    assert!(old.1.is_some());
+    let (new, ()) = tokio::join!(crate::open_state(&config), async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        drop(old);
+    });
+    assert!(new.unwrap().1.is_some());
+}

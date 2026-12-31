@@ -9,7 +9,8 @@ DARM-ANN Paper 2 shows that agreement between validators that share a model
 is weak evidence: their errors are correlated. The same holds when a model
 judges its own work. So the assignment puts the judge, and where possible
 the selector, on a *different* model from the solver and the improver, and
-reports whether it managed to (``independent_judge``).
+reports whether it managed to (``independent_judge``). That compares names:
+a ``darm`` solver may route a turn to any model, the judge included.
 
 The solver prefers the ``darm`` virtual model: it recalls relevant memories
 (including harness lessons stored by :mod:`darm_harness.library`) and routes
@@ -25,6 +26,8 @@ from .mesh import MODEL_ID, MeshError
 
 PROVIDER = "mesh"
 DARM_MODEL = "darm"
+# Names that stand for "whichever model fits", not for one model.
+VIRTUAL_MODELS = frozenset({DARM_MODEL, "mesh"})
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ def assign_roles(models: list[str], *, prefer_darm: bool = True) -> Roles:
     pool = sorted({m for m in models if isinstance(m, str) and MODEL_ID.match(m)})
     if not pool:
         raise MeshError("the mesh serves no models; start one with: mesh-llm serve --model <model>")
-    concrete = [m for m in pool if m != DARM_MODEL] or pool
+    concrete = [m for m in pool if m not in VIRTUAL_MODELS] or pool
     solver = DARM_MODEL if prefer_darm and DARM_MODEL in pool else concrete[0]
 
     def pick(*avoid: str) -> str:

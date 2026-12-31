@@ -75,6 +75,8 @@ def test_roles_keep_the_judge_independent():
     with pytest.raises(MeshError):
         assign_roles([])
     assert assign_roles(["a", "b"], prefer_darm=False).solver == "a"
+    virtual = assign_roles(["darm", "mesh", "a"])
+    assert virtual.judge == "a", "mesh stands for any model and cannot be a judge"
 
 
 def test_env_and_opencode_config():

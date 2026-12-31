@@ -183,3 +183,27 @@ fn cards_need_real_interfaces_and_skills() {
     assert_eq!(keys["keys"][0]["kty"], "OKP");
     assert_eq!(keys["keys"][0]["kid"], node.to_hex());
 }
+
+#[test]
+fn only_https_and_this_machine_can_be_named() {
+    for good in [
+        "https://agent.example/a2a",
+        "http://localhost/a2a",
+        "http://localhost:8080",
+        "http://127.0.0.1:9337/a2a?x=1",
+    ] {
+        assert!(https_url("url", good).is_ok(), "{good}");
+    }
+    for bad in [
+        "http://127.0.0.1.evil.example/a2a",
+        "http://localhost.evil.example/",
+        "http://localhost@evil.example/",
+        "http://localhost:80@evil.example/",
+        "https://trusted.example@evil.example/",
+        "https://",
+        "https:///path",
+        "ftp://localhost/",
+    ] {
+        assert!(https_url("url", bad).is_err(), "{bad}");
+    }
+}

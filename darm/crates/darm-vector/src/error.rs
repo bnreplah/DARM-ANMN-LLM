@@ -30,6 +30,9 @@ pub enum VectorError {
     /// A hard ceiling would be exceeded.
     #[error("limit exceeded: {0}")]
     LimitExceeded(&'static str),
+    /// The directory is open in another database, here or in another process.
+    #[error("store is already open")]
+    Busy,
     /// A collection or key does not exist.
     #[error("not found: {0}")]
     NotFound(String),

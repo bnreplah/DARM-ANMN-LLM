@@ -69,6 +69,8 @@ pub const PLUGIN_ID: &str = "darm";
 pub const HANDLER: &str = "chat";
 /// Inference endpoint that serves the child models nested in `darm`.
 pub const CHILDREN_ENDPOINT: &str = "darm-children";
+/// How long a new instance waits for the one before it to close its files.
+const TAKEOVER_WAIT: Duration = Duration::from_secs(20);
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 
 pub const PROGRESS_LINES: [&str; 4] = [
@@ -142,7 +144,7 @@ fn register_fabric(router: &mut mesh_llm_plugin::OperationRouter, fabric: &ctx_g
 /// "disconnected", which hides what the operator has to fix.
 pub async fn run(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
     start(stream).await.inspect_err(|error| {
-        tracing::error!("DARM-ANN plugin could not start: {error:#}");
+        tracing::error!("DARM-ANN plugin stopped: {error:#}");
     })
 }
 
@@ -156,16 +158,9 @@ async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
         )?),
         None => None,
     };
-    let fabric_config = config.clone();
-    let node = DarmNode::open(config, now_ms())?;
+    let (node, ctx) = open_state(&config).await?;
     tracing::info!(node_id = %node.node_id(), chain = %node.ledger().config().name, "DARM-ANN node ready");
-    let ctx = if fabric_config.fabric.ctx {
-        let runtime = open_fabric(&fabric_config, &node)
-            .map_err(|reason| anyhow::anyhow!("context fabric could not start: {reason}"))?;
-        Some(Arc::new(Mutex::new(runtime)))
-    } else {
-        None
-    };
+    let ctx = ctx.map(|runtime| Arc::new(Mutex::new(runtime)));
     let node = Arc::new(Mutex::new(node));
     let mirror_task = mirror.map(|mirror| tokio::spawn(mirror.run(Arc::clone(&node))));
     let result = PluginRuntime::run_with_stream(plugin_with_fabric(node, ctx), stream).await;
@@ -173,6 +168,30 @@ async fn start(stream: mesh_llm_plugin::LocalStream) -> anyhow::Result<()> {
         task.abort();
     }
     result
+}
+
+/// Open the node's state, waiting a little for a previous instance to let go.
+///
+/// The host restarts a plugin it takes for dead within milliseconds, in the
+/// same process, while turns of the old instance may still hold its files.
+async fn open_state(
+    config: &DarmConfig,
+) -> anyhow::Result<(DarmNode, Option<ctx_runtime::CtxRuntime>)> {
+    let deadline = std::time::Instant::now() + TAKEOVER_WAIT;
+    loop {
+        let node = DarmNode::open(config.clone(), now_ms())?;
+        if !config.fabric.ctx {
+            return Ok((node, None));
+        }
+        match open_fabric(config, &node) {
+            Ok(runtime) => return Ok((node, Some(runtime))),
+            Err(reason)
+                if reason == ctx_runtime::VECTORS_BUSY && std::time::Instant::now() < deadline => {}
+            Err(reason) => anyhow::bail!("context fabric could not start: {reason}"),
+        }
+        drop(node);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 /// Seal (per the node's session mode) and send gossip.
@@ -316,8 +335,9 @@ pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>)
     }
 
     let init_node = Arc::clone(&node);
-    let ticker_node = Arc::clone(&node);
-    let ticker_fabric = fabric.clone();
+    // Weak: the ticker must end with its plugin and not write beside the next.
+    let ticker_node = Arc::downgrade(&node);
+    let ticker_ctx = ctx.as_ref().map(Arc::downgrade);
     let channel_fabric = fabric.clone();
     let event_fabric = fabric.clone();
     let channel_node = Arc::clone(&node);
@@ -355,15 +375,20 @@ pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>)
     .on_initialized(move |context| {
         if !ticker_started.swap(true, Ordering::SeqCst) {
             let mut context = context.owned();
-            let node = Arc::clone(&ticker_node);
-            let ticker_fabric = ticker_fabric.clone();
+            let (weak_node, weak_ctx) = (ticker_node.clone(), ticker_ctx.clone());
             tokio::spawn(async move {
-                bind_mesh_endpoint(&mut context, &node).await;
+                if let Some(node) = weak_node.upgrade() {
+                    bind_mesh_endpoint(&mut context, &node).await;
+                }
                 let mut interval = tokio::time::interval(TICK_INTERVAL);
                 loop {
                     interval.tick().await;
+                    let Some(node) = weak_node.upgrade() else {
+                        break;
+                    };
                     let mut outbound = node.lock().expect("darm node lock").tick(now_ms());
-                    if let Some(fabric) = &ticker_fabric {
+                    if let Some(ctx) = weak_ctx.as_ref().and_then(std::sync::Weak::upgrade) {
+                        let fabric = &ctx_glue::Fabric::new(Arc::clone(&node), ctx);
                         let (outs, gossip) = ctx_glue::tick(fabric, now_ms());
                         outbound.extend(gossip);
                         send_ctx(&mut context, outs).await;
