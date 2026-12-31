@@ -117,7 +117,7 @@ impl HfJobsClient {
         if !submitted.declaration.submitted {
             bail!("native certification was not submitted");
         }
-        let mut cancel = Box::pin(cancellation);
+        let mut cancel = std::pin::pin!(cancellation);
         let mut observed = Observed::default();
         let monitor = self
             .monitor_until(
@@ -286,7 +286,7 @@ pub async fn retrieve_native_job_receipt_until<C: Future<Output = ()>>(
     cancellation: C,
 ) -> Result<Value> {
     correlated(locator, declaration)?;
-    let mut cancellation = Box::pin(cancellation);
+    let mut cancellation = std::pin::pin!(cancellation);
     let plan = Plan {
         repo: locator.repo.clone(),
         parent_commit: locator.parent_commit.clone(),

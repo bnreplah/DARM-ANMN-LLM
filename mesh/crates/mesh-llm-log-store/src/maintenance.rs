@@ -4,7 +4,7 @@
 //! that snapshot exactly once in one SQLite transaction; a completed operation
 //! ID is replayed without repeating either deletion or its audit entry.
 
-use std::{collections::HashSet, convert::TryFrom, fmt};
+use std::{collections::HashSet, convert::TryFrom, fmt, str::FromStr};
 
 use mesh_llm_events::logging::timestamp::canonical_logging_timestamp;
 use rusqlite::{OptionalExtension, Transaction};
@@ -66,15 +66,23 @@ impl fmt::Display for MaintenanceOperationId {
     }
 }
 
-impl TryFrom<&str> for MaintenanceOperationId {
-    type Error = LogStoreError;
+impl FromStr for MaintenanceOperationId {
+    type Err = LogStoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Uuid::parse_str(value)
             .map(Self)
             .map_err(|_| LogStoreError::MaintenanceScopeInvalid {
                 field: "operation_id",
             })
+    }
+}
+
+impl TryFrom<&str> for MaintenanceOperationId {
+    type Error = LogStoreError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
@@ -87,16 +95,24 @@ impl MaintenanceReason {
     }
 }
 
-impl TryFrom<&str> for MaintenanceReason {
-    type Error = LogStoreError;
+impl FromStr for MaintenanceReason {
+    type Err = LogStoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.trim();
         if value.is_empty() || value.len() > MAX_REASON_BYTES || value.chars().any(char::is_control)
         {
             return Err(LogStoreError::MaintenanceScopeInvalid { field: "reason" });
         }
         Ok(Self(value.to_owned()))
+    }
+}
+
+impl TryFrom<&str> for MaintenanceReason {
+    type Error = LogStoreError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
@@ -109,10 +125,10 @@ impl MaintenanceTimestamp {
     }
 }
 
-impl TryFrom<&str> for MaintenanceTimestamp {
-    type Error = LogStoreError;
+impl FromStr for MaintenanceTimestamp {
+    type Err = LogStoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.trim();
         let value = canonical_logging_timestamp(value).map_err(|_| {
             LogStoreError::MaintenanceScopeInvalid {
@@ -120,6 +136,14 @@ impl TryFrom<&str> for MaintenanceTimestamp {
             }
         })?;
         Ok(Self(value))
+    }
+}
+
+impl TryFrom<&str> for MaintenanceTimestamp {
+    type Error = LogStoreError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

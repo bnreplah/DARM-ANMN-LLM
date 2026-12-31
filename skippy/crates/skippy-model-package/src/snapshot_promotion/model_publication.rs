@@ -112,7 +112,7 @@ impl Publisher {
             completed: false,
             error: None,
         };
-        let mut cancellation = Box::pin(cancellation.fuse());
+        let mut cancellation = std::pin::pin!(cancellation.fuse());
         let result = {
             let operation = tokio::time::timeout_at(
                 until.into(),
@@ -221,7 +221,7 @@ impl Publisher {
         if bytes > 12 * 1024 * 1024 {
             return Err(anyhow!("model commit payload bound exceeded"));
         }
-        let mut pending = Box::pin(async {
+        let mut pending = std::pin::pin!(async {
             regular_publication::contract::check(until)?;
             let request = self
                 .client

@@ -194,34 +194,6 @@ impl CompletionResponse {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn completion_response_serializes_optional_timings() {
-        let response = CompletionResponse::new("model", "text", Usage::new(1, 1))
-            .with_timings(Some(BTreeMap::from([("draft_n".to_string(), json!(2))])));
-
-        let value = serde_json::to_value(response).unwrap();
-        assert_eq!(value["timings"]["draft_n"], json!(2));
-    }
-
-    #[test]
-    fn completion_usage_chunk_serializes_optional_timings() {
-        let chunk = CompletionChunk::usage_with_timings(
-            "model",
-            Usage::new(3, 2),
-            Some(BTreeMap::from([("queue_wait_ms".to_string(), json!(1.5))])),
-        );
-
-        let value = serde_json::to_value(chunk).unwrap();
-        assert_eq!(value["usage"]["prompt_tokens"], json!(3));
-        assert_eq!(value["timings"]["queue_wait_ms"], json!(1.5));
-    }
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CompletionChoice {
     pub text: String,
@@ -312,4 +284,32 @@ pub struct CompletionChunkChoice {
     pub index: u32,
     pub logprobs: Option<Value>,
     pub finish_reason: Option<FinishReason>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn completion_response_serializes_optional_timings() {
+        let response = CompletionResponse::new("model", "text", Usage::new(1, 1))
+            .with_timings(Some(BTreeMap::from([("draft_n".to_string(), json!(2))])));
+
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["timings"]["draft_n"], json!(2));
+    }
+
+    #[test]
+    fn completion_usage_chunk_serializes_optional_timings() {
+        let chunk = CompletionChunk::usage_with_timings(
+            "model",
+            Usage::new(3, 2),
+            Some(BTreeMap::from([("queue_wait_ms".to_string(), json!(1.5))])),
+        );
+
+        let value = serde_json::to_value(chunk).unwrap();
+        assert_eq!(value["usage"]["prompt_tokens"], json!(3));
+        assert_eq!(value["timings"]["queue_wait_ms"], json!(1.5));
+    }
 }

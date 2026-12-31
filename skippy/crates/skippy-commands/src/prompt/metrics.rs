@@ -48,7 +48,7 @@ impl PromptMetrics {
             .last_token?
             .checked_sub(self.first_token?)?
             .as_secs_f64();
-        (tokens > 0 && elapsed > 0.0).then(|| tokens as f64 / elapsed)
+        (tokens > 0 && elapsed > 0.0).then_some(tokens as f64 / elapsed)
     }
 
     fn cached_label(&self) -> String {

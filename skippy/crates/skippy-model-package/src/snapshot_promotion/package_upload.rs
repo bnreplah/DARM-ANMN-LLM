@@ -75,7 +75,7 @@ impl Publisher {
             completed: false,
             error: None,
         };
-        let mut cancel = Box::pin(cancellation.fuse());
+        let mut cancel = std::pin::pin!(cancellation.fuse());
         let result = tokio::time::timeout_at(
             until.into(),
             self.execute(

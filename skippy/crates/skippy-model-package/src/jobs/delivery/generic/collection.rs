@@ -104,7 +104,7 @@ impl HfJobsClient {
         deadline: Instant,
         cancellation: C,
     ) -> Result<CollectedConversion> {
-        let mut cancel = Box::pin(cancellation);
+        let mut cancel = std::pin::pin!(cancellation);
         let (monitor, locator, native) = collect_native_until(
             self,
             namespace,
@@ -177,7 +177,7 @@ pub(in crate::jobs::delivery) async fn collect_native_with_policy_until<C: Futur
     if !declaration.submitted {
         bail!("generic delivery not submitted");
     }
-    let mut cancel = Box::pin(cancellation);
+    let mut cancel = std::pin::pin!(cancellation);
     let mut observed = Observed::default();
     let monitor = client
         .monitor_until(

@@ -323,7 +323,7 @@ impl Window {
             } else {
                 self.rate_sum / self.requests as f64
             },
-            accept_rate: (self.proposed > 0).then(|| self.accepted as f64 / self.proposed as f64),
+            accept_rate: (self.proposed > 0).then_some(self.accepted as f64 / self.proposed as f64),
         }
     }
 }

@@ -113,85 +113,6 @@ fn request_id(session_label: &str, sequence: u64, process_nonce: &str) -> u64 {
     ])
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_agent_session_reuses_native_session_but_not_request_id() {
-        let first = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            Some("agent-42"),
-            true,
-            None,
-        );
-        let second = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            Some("agent-42"),
-            true,
-            None,
-        );
-
-        assert!(first.session_label.starts_with("openai-agent-session-"));
-        assert!(!first.session_label.contains("agent-42"));
-        assert_eq!(first.session_label, second.session_label);
-        assert_eq!(first.session_id, second.session_id);
-        assert_ne!(first.request_id, second.request_id);
-    }
-
-    #[test]
-    fn requests_without_agent_session_get_fresh_native_sessions() {
-        let first = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            None,
-            false,
-            None,
-        );
-        let second = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            None,
-            false,
-            None,
-        );
-
-        assert!(first.session_label.contains(process_nonce()));
-        assert_ne!(first.session_id, second.session_id);
-        assert_ne!(first.request_id, second.request_id);
-    }
-
-    #[test]
-    fn repeated_untrusted_agent_sessions_get_fresh_native_sessions() {
-        let first = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            Some("conversation-7"),
-            false,
-            None,
-        );
-        let second = InferenceGenerationIds::new_with_trust(
-            InferenceCacheHints::default(),
-            Some("conversation-7"),
-            false,
-            None,
-        );
-
-        assert_eq!(first.agent_session_id.as_deref(), Some("conversation-7"));
-        assert_eq!(second.agent_session_id.as_deref(), Some("conversation-7"));
-        assert!(!first.agent_session_trusted);
-        assert!(!second.agent_session_trusted);
-        assert_ne!(first.session_label, second.session_label);
-        assert_ne!(first.session_id, second.session_id);
-        assert_ne!(first.request_id, second.request_id);
-    }
-
-    #[test]
-    fn request_ids_differ_for_replica_equivalent_sequences() {
-        assert_ne!(
-            request_id("openai-agent-session-agent-42", 7, "process-a"),
-            request_id("openai-agent-session-agent-42", 7, "process-b")
-        );
-    }
-}
-
 #[derive(Clone, Default)]
 pub(in crate::frontend) struct InferenceCacheHints {
     pub(in crate::frontend) prompt_cache_key: Option<String>,
@@ -287,4 +208,83 @@ impl Default for GenerationCacheStats {
 pub(in crate::frontend) struct ChainPrefixRestore {
     pub(in crate::frontend) restored_tokens: usize,
     pub(in crate::frontend) stats: StageReplyStats,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_agent_session_reuses_native_session_but_not_request_id() {
+        let first = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            Some("agent-42"),
+            true,
+            None,
+        );
+        let second = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            Some("agent-42"),
+            true,
+            None,
+        );
+
+        assert!(first.session_label.starts_with("openai-agent-session-"));
+        assert!(!first.session_label.contains("agent-42"));
+        assert_eq!(first.session_label, second.session_label);
+        assert_eq!(first.session_id, second.session_id);
+        assert_ne!(first.request_id, second.request_id);
+    }
+
+    #[test]
+    fn requests_without_agent_session_get_fresh_native_sessions() {
+        let first = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            None,
+            false,
+            None,
+        );
+        let second = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            None,
+            false,
+            None,
+        );
+
+        assert!(first.session_label.contains(process_nonce()));
+        assert_ne!(first.session_id, second.session_id);
+        assert_ne!(first.request_id, second.request_id);
+    }
+
+    #[test]
+    fn repeated_untrusted_agent_sessions_get_fresh_native_sessions() {
+        let first = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            Some("conversation-7"),
+            false,
+            None,
+        );
+        let second = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            Some("conversation-7"),
+            false,
+            None,
+        );
+
+        assert_eq!(first.agent_session_id.as_deref(), Some("conversation-7"));
+        assert_eq!(second.agent_session_id.as_deref(), Some("conversation-7"));
+        assert!(!first.agent_session_trusted);
+        assert!(!second.agent_session_trusted);
+        assert_ne!(first.session_label, second.session_label);
+        assert_ne!(first.session_id, second.session_id);
+        assert_ne!(first.request_id, second.request_id);
+    }
+
+    #[test]
+    fn request_ids_differ_for_replica_equivalent_sequences() {
+        assert_ne!(
+            request_id("openai-agent-session-agent-42", 7, "process-a"),
+            request_id("openai-agent-session-agent-42", 7, "process-b")
+        );
+    }
 }

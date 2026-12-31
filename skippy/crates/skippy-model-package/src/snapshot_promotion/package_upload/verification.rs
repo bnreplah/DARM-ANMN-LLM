@@ -33,7 +33,7 @@ impl Publisher {
             completed: false,
             error: None,
         };
-        let mut cancel = Box::pin(cancellation.fuse());
+        let mut cancel = std::pin::pin!(cancellation.fuse());
         let pending = async {
             plan.validate()?;
             if plan.kind != RepositoryKind::Model

@@ -663,7 +663,7 @@ fn summarize(results: &[ChatCorpusResult], total_wall_ms: f64) -> ChatCorpusSumm
         drafted_tokens,
         accepted_draft_tokens,
         draft_acceptance: (drafted_tokens > 0)
-            .then(|| accepted_draft_tokens as f64 / drafted_tokens as f64),
+            .then_some(accepted_draft_tokens as f64 / drafted_tokens as f64),
     }
 }
 
@@ -688,7 +688,7 @@ fn percentile(values: &[f64], percentile: f64) -> Option<f64> {
 }
 
 fn rate(tokens: u64, wall_ms: f64) -> Option<f64> {
-    (tokens > 0 && wall_ms > 0.0).then(|| tokens as f64 / (wall_ms / 1000.0))
+    (tokens > 0 && wall_ms > 0.0).then_some(tokens as f64 / (wall_ms / 1000.0))
 }
 
 fn metrics_report_output_path(args: &ChatCorpusArgs, metrics_run_id: &str) -> PathBuf {

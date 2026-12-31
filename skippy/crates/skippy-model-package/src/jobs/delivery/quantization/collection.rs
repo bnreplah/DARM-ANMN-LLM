@@ -73,7 +73,7 @@ impl HfJobsClient {
         deadline: Instant,
         cancellation: C,
     ) -> Result<CollectedQuantization> {
-        let mut cancel = Box::pin(cancellation);
+        let mut cancel = std::pin::pin!(cancellation);
         let policy = NativeCollectionPolicy {
             deadline,
             limits: quant_monitor_limits(submitted.native.declaration.timeout_seconds)?,

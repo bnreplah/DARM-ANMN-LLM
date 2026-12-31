@@ -411,7 +411,7 @@ fn package_upload_uncertain_main_attempt_reconciles_actual_immutable_bytes_witho
         .unwrap()
         .block_on(async {
             let until = Instant::now() + Duration::from_secs(5);
-            let mut cancellation = Box::pin(std::future::pending::<()>());
+            let mut cancellation = std::pin::pin!(std::future::pending::<()>());
             assert!(
                 publisher
                     .attempt(

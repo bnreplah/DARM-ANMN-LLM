@@ -43,7 +43,7 @@ impl GraphReuseStats {
     /// authoritative fields for diagnosis.
     pub fn reuse_rate(self) -> Option<f64> {
         (self.tokens_evaluated > 0)
-            .then(|| self.graphs_reused as f64 / self.tokens_evaluated as f64)
+            .then_some(self.graphs_reused as f64 / self.tokens_evaluated as f64)
     }
 }
 

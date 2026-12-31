@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{str::FromStr, sync::Arc};
 
 use tokio::sync::RwLock;
 
@@ -8,15 +8,23 @@ pub(crate) enum WakeableState {
     Waking,
 }
 
-impl TryFrom<&str> for WakeableState {
-    type Error = String;
+impl FromStr for WakeableState {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "sleeping" => Ok(Self::Sleeping),
             "waking" => Ok(Self::Waking),
             other => Err(format!("unsupported wakeable state: {other}")),
         }
+    }
+}
+
+impl TryFrom<&str> for WakeableState {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

@@ -262,7 +262,7 @@ impl HfJobsClient {
         deadline: Instant,
         cancellation: C,
     ) -> Result<CollectedComposition> {
-        let mut cancel = Box::pin(cancellation);
+        let mut cancel = std::pin::pin!(cancellation);
         let (monitor, locator, native) = generic::collection::collect_native_until(
             self,
             namespace,

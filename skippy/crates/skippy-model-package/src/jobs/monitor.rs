@@ -163,7 +163,7 @@ impl HfJobsClient {
             receipt.end = MonitorEnd::InvalidLimits;
             return receipt;
         }
-        let mut cancel = Box::pin(cancellation);
+        let mut cancel = std::pin::pin!(cancellation);
         loop {
             if receipt.polls >= limits.max_polls {
                 receipt.end = MonitorEnd::LimitFailure;

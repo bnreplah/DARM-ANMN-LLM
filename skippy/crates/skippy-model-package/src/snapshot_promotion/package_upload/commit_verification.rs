@@ -113,7 +113,7 @@ impl Publisher {
             completed: false,
             error: None,
         };
-        let mut cancel = Box::pin(cancellation.fuse());
+        let mut cancel = std::pin::pin!(cancellation.fuse());
         let pending = self.acquire_commit(input, root, until, &mut receipt);
         let result = match futures::future::select(
             cancel.as_mut(),

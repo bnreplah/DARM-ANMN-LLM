@@ -167,7 +167,7 @@ impl Window {
     }
 
     fn mean_rate(&self) -> Option<f64> {
-        (self.requests > 0).then(|| self.rate_sum / self.requests as f64)
+        (self.requests > 0).then_some(self.rate_sum / self.requests as f64)
     }
 }
 
