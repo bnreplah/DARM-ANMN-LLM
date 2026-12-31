@@ -421,3 +421,60 @@ in the second pass all 29 were recalled and rechecked correctly in 5.5 s each.
 
 **Not tested:** the council on hardware fast enough for its upper tier, more
 than one machine, and ARM builds.
+
+### The direct route
+
+The same seven models and machine, with the upper tier's best member answering hard
+questions and the others checking it. The 36 unseen questions were generated after
+the code was finished and not used for tuning. The hard and the 44 were used in the
+runs above. Router memory was cleared first, calibration kept. Right answers and mean
+time per question:
+
+| | 36 unseen | 36 hard | 44 above |
+|---|---|---|---|
+| Router | 30, 61 s and 30, 69 s (two runs) | 29, 58 s | 44, 12 s |
+| Ministral 3 8B alone | 32, 31 s | 29, 37 s | 43, 8 s |
+| Granite 3.3 2B alone | 26, 32 s | 28, 32 s | 42, 9 s |
+| Gemma 2 2B alone | 27 | 31 | not run |
+| Llama 3.2 1B alone | 25 | 15 | not run |
+
+Gemma and Llama ran at the same time, so their times are left out. A compile slowed
+the first questions of the first unseen run, and both its council turns timed out.
+That is why it was repeated.
+
+- **Against the council on the hard questions** the direct route gave 29 right
+  instead of 27, in half the time. The processor differed, so the times are not
+  strictly comparable.
+- **The router is still not better than its best member.** On unseen questions it was
+  two behind and took twice as long, a difference within chance. Its one extra right
+  answer among the 44 is a sum it computes exactly.
+- **`verified` is a weak signal.** On the hard and unseen questions, 42 of 46 verified
+  answers were right (91%) and 47 of 60 unverified ones (78%). That is within chance
+  (p = 0.11), and in the first unseen run there was no difference (16 of 18 against
+  14 of 16). Do not let it alone decide anything that matters.
+- **Answers by one small model were the weakest.** In the repeated run 3 of 5 were
+  right, and the two wrong ones were marked verified.
+
+### What four test agents found
+
+Four agents tried to break the running system on real models: agent plans, the
+router, memory across two nodes, and the harness with compute receipts and agent
+cards. The defects fixed as a result:
+
+- Wrong percentage sums marked verified, and unapproved answers remembered
+- Models working on after the client had left
+- Plans over 30 s taking down the plugin, and sub-plans that did not run
+- Forgotten memories surviving on nodes that were offline
+- LAN nodes joining other meshes without a token
+- Agent cards signed for look-alike loopback addresses
+
+Four of five small models could be talked into approving a wrong answer by text inside
+it. That is not fixed: only weighing several judges stands against it. Letting agents
+improve their own harness gave no gain with these models (0.500 before, 0.500 and
+0.375 after).
+
+**Still open:** streaming replies carry no `x-darm-*` headers; bad tool input returns
+502 instead of 400; an unreachable `--join` target delays startup by about 105 s;
+child models report no parameter count, so asking for a tiny model can pick a large
+one; a pending withdrawal of a memory may be lost if its author restarts; and using
+another node's models is untested.

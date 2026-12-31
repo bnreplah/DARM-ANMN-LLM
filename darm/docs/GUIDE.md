@@ -121,6 +121,7 @@ run=$(call darm_orch_run "$(jq -n \
                                {name: "gain", source: {from: "task", task: "gain"}}])]}}')" | jq -r .run)
 
 call darm_orch_status "{\"run\": \"$run\"}" | jq '.state, .tasks'
+# once the state is "succeeded" (about a minute with these models):
 call darm_orch_result "{\"run\": \"$run\", \"task\": \"weigh\"}"
 ```
 
@@ -149,7 +150,9 @@ their own harness are described in [Harness²](../harness/README.md).
 
 The router's worth is that it computes sums, reuses checked answers, and tells you
 which answers nobody confirmed. It has **not** been shown to know more than its best
-member. Measured results, including where it loses, are in
+member: on 36 unseen questions it got 30 right and the 8B model alone 32, in half
+the time. `verified=true` is a hint, not a guarantee: 91% of verified answers were
+right, and 78% of the others. Measured results, including where it loses, are in
 [verification status](FABRIC-COUNCIL.md#verification-status).
 
 ## 9. When something is wrong
