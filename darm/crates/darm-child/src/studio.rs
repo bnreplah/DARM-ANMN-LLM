@@ -288,6 +288,8 @@ fn serving(inner: &Inner) -> bool {
 }
 
 async fn state(State(inner): State<App>) -> Reply {
+    // First, so that a job shown as done has its result in the library below.
+    let job = json!(*locked(&inner.job));
     let library = Library::open(&inner.settings.dir).map_err(refuse)?;
     let node = &inner.settings.node;
     let (models, council) = tokio::join!(node.models(), node.council());
@@ -305,7 +307,7 @@ async fn state(State(inner): State<App>) -> Reply {
         "can_convert": inner.settings.converter.is_some(),
         "can_serve": inner.settings.llama_server.is_some(),
         "serving": serving(&inner),
-        "job": *locked(&inner.job),
+        "job": job,
         "training": *locked(&inner.progress),
         "calibration": *locked(&inner.calibration),
     })))
