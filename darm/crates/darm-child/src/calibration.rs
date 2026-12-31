@@ -364,6 +364,7 @@ fn held_out(
             skills: &skills,
             kind: j.kind,
             recalls: 0,
+            record: 0,
         };
         let yes = asked.iter().filter(|(_, v)| *v == Some(true)).count();
         pick(&mut majority, yes * 2 > asked.len());
