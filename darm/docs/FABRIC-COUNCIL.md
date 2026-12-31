@@ -134,7 +134,7 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
   decisions are stored. It is owner-only, never gossiped, and an edited file
   stops startup.
 - **Only a NO refuses.** If checkers fail, run out of time or cannot be read, or
-  the answer was cut by `max_tokens`, it stays unchecked and nothing is learned
+  the answer was cut by `max_tokens` (which also ends the turn), it stays unchecked and nothing is learned
   or forgotten. Answers nobody approved never enter the conversation memory either.
 - **Correction**: a failed check, a rejecting follow-up message or
   `darm_council_feedback` with `helped: false` forgets the answer.

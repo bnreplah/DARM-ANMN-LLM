@@ -41,6 +41,15 @@ fn node(best: &str) -> SharedNode {
 /// `verdict` is what every checker says. Nobody's ranking can be read, so the
 /// council never agrees, and no chair settles it.
 async fn ask(node: &SharedNode, verdict: &'static str) -> (VirtualModelResponse, Vec<String>) {
+    ask_within(node, verdict, "stop").await
+}
+
+/// `ending` is why the large model stopped writing.
+async fn ask_within(
+    node: &SharedNode,
+    verdict: &'static str,
+    ending: &'static str,
+) -> (VirtualModelResponse, Vec<String>) {
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let invocation = VirtualModelInvocation {
@@ -68,7 +77,11 @@ async fn ask(node: &SharedNode, verdict: &'static str) -> (VirtualModelResponse,
         let reply = match kind {
             "check" => completion(verdict),
             "rank" => completion("no idea"),
-            _ if attempt.model_id == "large" => completion("From the large model."),
+            _ if attempt.model_id == "large" => {
+                let mut reply = completion("From the large model.");
+                reply.body["choices"][0]["finish_reason"] = json!(ending);
+                reply
+            }
             _ => host(&attempt),
         };
         async move {
@@ -139,6 +152,16 @@ async fn a_refused_answer_outlives_a_council_that_cannot_agree_but_is_not_rememb
         (node.router.counters.direct, node.router.counters.council),
         (0, 1)
     );
+}
+
+#[tokio::test]
+async fn an_answer_cut_by_the_callers_limit_is_returned_unchecked_at_once() {
+    let node = node("large");
+    let (response, calls) = ask_within(&node, "YES", "length").await;
+    let path = header(&response, "x-darm-router").unwrap();
+    assert!(path.starts_with("path=direct;verified=false"), "{path}");
+    assert_eq!(calls, ["ask large"]);
+    assert_eq!(lock(&node).router.len(), 0);
 }
 
 #[tokio::test]

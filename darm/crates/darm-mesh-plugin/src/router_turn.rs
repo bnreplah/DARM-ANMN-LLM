@@ -512,7 +512,11 @@ where
         started,
     } = handover;
     let left = council_turn::TURN_BUDGET.saturating_sub(started.elapsed());
-    if (left < MIN_COUNCIL_TIME || (draft.is_some() && !lock(node).router.council_may_help()))
+    // An answer that ran into the caller's length limit would do so again.
+    let cut = draft.as_ref().is_some_and(|d| cut_short(&d.response.body));
+    if (cut
+        || left < MIN_COUNCIL_TIME
+        || (draft.is_some() && !lock(node).router.council_may_help()))
         && let Some(draft) = draft.take()
     {
         return Some(unapproved(&turn, *draft, None, &spent.responses, node));
