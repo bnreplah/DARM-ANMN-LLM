@@ -589,14 +589,14 @@ fn run_plan(f: &Fabric, plan: Value) -> darm_orchestrator::RunId {
 }
 
 async fn settle(f: &Fabric, reply: &'static str) {
-    let mut infer = move |_req: HostInferenceRequest| async move {
+    let infer = move |_req: HostInferenceRequest| async move {
         Ok(HostInferenceResponse {
             status_code: 200,
             body: json!({"choices": [{"message": {"content": reply}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}),
             served_by: None,
         })
     };
-    orch_ops::drive(f, &mut infer, 16).await;
+    orch_ops::drive(f, &infer).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -651,9 +651,8 @@ async fn orchestrated_run_stores_outputs_as_references_and_gates_side_effects() 
         })
         .unwrap();
     assert_eq!(released.len(), 1, "approval releases the tool call");
-    let mut infer =
-        |_req: HostInferenceRequest| async move { Err(anyhow::anyhow!("no model needed")) };
-    orch_ops::drive_from(f, &mut infer, released, 4).await;
+    let infer = |_req: HostInferenceRequest| async move { Err(anyhow::anyhow!("no model needed")) };
+    orch_ops::drive_from(f, &infer, released).await;
     let done = f.with_ctx(|rt| orch_ops::status_json(rt, &run)).unwrap();
     assert_eq!(done["state"], "succeeded", "{done}");
 }
@@ -1168,14 +1167,14 @@ async fn a_model_that_under_reports_usage_is_still_charged() {
         "tasks": [{"id": "ask", "kind": {"kind": "llm", "prompt": {"template": template}, "route": {"model_prefs": ["fake"]}, "max_output_tokens": 64}}]
     });
     let run = run_plan(f, plan);
-    let mut infer = |_req: HostInferenceRequest| async move {
+    let infer = |_req: HostInferenceRequest| async move {
         Ok(HostInferenceResponse {
             status_code: 200,
             body: json!({"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}),
             served_by: None,
         })
     };
-    orch_ops::drive(f, &mut infer, 8).await;
+    orch_ops::drive(f, &infer).await;
     let status = f.with_ctx(|rt| orch_ops::status_json(rt, &run)).unwrap();
     assert!(
         status["usage"]["prompt_tokens"].as_u64().unwrap() >= 2_000,
@@ -1475,3 +1474,5 @@ fn startup_verifies_the_audit_log_against_head_and_ledger() {
     std::fs::write(&log, &original[..original.len() - 40]).unwrap();
     assert!(with_node(&config).is_err());
 }
+
+mod orchestration;

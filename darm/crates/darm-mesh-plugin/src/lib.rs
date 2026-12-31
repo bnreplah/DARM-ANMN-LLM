@@ -367,9 +367,8 @@ pub fn plugin_with_fabric(node: SharedNode, ctx: Option<ctx_runtime::SharedCtx>)
                         let (outs, gossip) = ctx_glue::tick(fabric, now_ms());
                         outbound.extend(gossip);
                         send_ctx(&mut context, outs).await;
-                        let infer_context = context.clone();
-                        let mut infer = |req| infer_context.infer(req);
-                        orch_ops::drive(fabric, &mut infer, 4).await;
+                        // Not awaited: a slow model must not hold up gossip.
+                        orch_ops::spawn_drive(fabric, &context, Vec::new());
                     }
                     if let Err(error) = send_outbound(&mut context, &node, outbound).await {
                         // The host connection is gone: the plugin is shutting down.

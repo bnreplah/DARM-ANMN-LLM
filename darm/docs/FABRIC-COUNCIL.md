@@ -95,7 +95,11 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
      │                                  └────────────────── fail ─┐
      no ── judged simple? ── yes ── one member answers, verifiers check ── pass ── done
                    │                              └─────────────── fail ─┤
-                   no ───────────────────────────────────────────────── council
+                   no ───────────────────────────────────────────────────┤
+                                                                         ▼
+                    the upper tier's best model answers, all verifiers check at once
+                               │                                         │
+                              pass ── done                        fail ── council
 ```
 
 - **Recognized** means the hash of the namespace and the whole request matches
@@ -103,6 +107,17 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
   conversations or namespaces. Entries expire (`DARM_ROUTER_TTL_HOURS`, 168).
 - **Simple** means one paragraph, at most 400 characters and one question,
   no code, and the gate has not learned to doubt this kind of question.
+- **Direct** is the way for what one small member cannot do. The upper tier's
+  member with the best record answers (80 s at most) and up to five other
+  models check it at once (40 s). Its calibration record counts as evidence, for
+  at most half of what approval needs, so another model must always agree. If
+  the check fails, the council meets in what is left of the turn's 180 s. If that
+  does not decide either, the better-proven answer is returned: when that is the
+  direct one, marked `path=direct;verified=false`, and it is never remembered.
+- **Fruitless councils are spared.** After three councils in a row without a
+  decision, only every eighth turn that already has an answer convenes one.
+  Councils often run out of time where the upper tier is slow. A decision, or a
+  restart, resets this.
 - **Verifiers** are up to three members ranked above reflex, each a different
   model from the answer's author and from the other verifiers. A majority, and
   at least `DARM_ROUTER_MIN_VERIFIERS` of them, must reply exactly `YES`.
@@ -121,10 +136,11 @@ seen before? ── yes ── verifiers check the stored answer ── pass ─
 - **Correction**: a failed check, a rejecting follow-up message or
   `darm_council_feedback` with `helped: false` forgets the answer.
 
-Responses carry `x-darm-router`: `path=recall|solo;verified=true;calls=…`, or
+Responses carry `x-darm-router`: `path=recall|solo|direct;verified=…;calls=…`, or
 `path=council;settled=…;calls=…`, where `calls` counts what the router spent
 beyond the council's own and `settled` says the council reached a clear
-decision.
+decision. **Treat `verified=false` and `settled=false` as unchecked answers.**
+`verified=true` means other models agreed, not that the answer is true.
 `{"darm": {"router": false}}` asks for a fresh council. Turns that expand
 `darm.ctx` references are never stored. The studio sets all five `DARM_ROUTER*`
 values in `children.json`, shows what the router has done and can make it

@@ -16,18 +16,21 @@ use darm_orchestrator::{
     Action, Cost, Decision, Effect, EffectResult, FailKind, OrchError, Plan, Policy, RunId,
     RunState, Subject, TaskId, TaskState, ToolRegistry, ToolSpec, parse_bounded,
 };
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use mesh_llm_plugin::{
-    HostInferenceRequest, HostInferenceResponse, ManifestEntry, OperationRouter, PluginError,
-    json_schema_operation, operation,
+    HostInferenceRequest, HostInferenceResponse, ManifestEntry, OperationRouter, PluginContext,
+    PluginError, json_schema_operation, operation,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 const MAX_PLAN_BYTES: usize = 512 * 1024;
-const MAX_WAIT_MS: u64 = 30_000;
-const MAX_ROUNDS: usize = 64;
+/// Below the 30 s after which the host takes a plugin for dead.
+const MAX_WAIT_MS: u64 = 20_000;
 const MAX_TOOL_OUTPUT: usize = 256 * 1024;
 /// Largest prompt (template plus inputs) one orchestrated model call may send.
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
@@ -451,9 +454,15 @@ fn execute_scribe(
     }
 }
 
-async fn execute_infer<F, Fut>(f: &Fabric, ns: &str, infer: &mut F, effect: &Effect) -> EffectResult
+/// The model's answer and its cost, or the failure to report.
+async fn ask_model<F, Fut>(
+    f: &Fabric,
+    ns: &str,
+    infer: &F,
+    effect: &Effect,
+) -> Result<(String, Cost), EffectResult>
 where
-    F: FnMut(HostInferenceRequest) -> Fut,
+    F: Fn(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
     let Effect::Infer {
@@ -466,16 +475,16 @@ where
         ..
     } = effect
     else {
-        return failed(FailKind::Invalid, "not an inference effect");
+        return Err(failed(FailKind::Invalid, "not an inference effect"));
     };
     let Some(model) = route.model_prefs.first().cloned() else {
-        return failed(
+        return Err(failed(
             FailKind::Invalid,
             "v1 needs route.model_prefs[0] to name a mesh model",
-        );
+        ));
     };
     let Ok(run_ns) = NamespaceName::parse(ns) else {
-        return failed(FailKind::Invalid, "bad namespace");
+        return Err(failed(FailKind::Invalid, "bad namespace"));
     };
     let now = darm_core::time::now_ms();
     let who = agent_for(subject, &run_ns);
@@ -499,7 +508,10 @@ where
         Ok(text)
     });
     let Ok(prompt) = prompt else {
-        return failed(FailKind::Invalid, "input reference could not be resolved");
+        return Err(failed(
+            FailKind::Invalid,
+            "input reference could not be resolved",
+        ));
     };
     let prompt_len = prompt.len();
     let request = json!({
@@ -513,9 +525,20 @@ where
         request,
         timeout_ms: Some(u64::from(*timeout_ms)),
     };
+    let floor = |bytes: usize| u64::try_from(bytes / BYTES_PER_TOKEN_FLOOR).unwrap_or(u64::MAX);
+    // A call that fails was still made, and may have used the model.
+    let unanswered = |kind, detail: &str| EffectResult::Failed {
+        kind,
+        detail: detail.to_string(),
+        cost: Cost {
+            llm_calls: 1,
+            prompt_tokens: floor(prompt_len),
+            ..Cost::default()
+        },
+    };
     let response = match infer(attempt).await {
         Ok(r) => r,
-        Err(_) => return failed(FailKind::Transport, "inference failed"),
+        Err(_) => return Err(unanswered(FailKind::Transport, "inference failed")),
     };
     if !(200..300).contains(&response.status_code) {
         let kind = if response.status_code >= 500 {
@@ -523,7 +546,7 @@ where
         } else {
             FailKind::Invalid
         };
-        return failed(kind, "model returned an error");
+        return Err(unanswered(kind, "model returned an error"));
     }
     let answer = response
         .body
@@ -541,27 +564,35 @@ where
     // SECURITY: usage numbers come from a (possibly remote) model host. Take
     // the larger of what it reports and a floor derived from the bytes we
     // actually sent and received, so under-reporting cannot dodge the budget.
-    let floor = |bytes: usize| u64::try_from(bytes / BYTES_PER_TOKEN_FLOOR).unwrap_or(u64::MAX);
     let cost = Cost {
         llm_calls: 1,
         prompt_tokens: used("/usage/prompt_tokens").max(floor(prompt_len)),
         completion_tokens: used("/usage/completion_tokens").max(floor(answer.len())),
         ..Cost::default()
     };
-    store_output(
-        f,
-        subject,
-        ns,
-        &answer,
-        answer.chars().take(200).collect(),
-        cost,
-    )
+    Ok((answer, cost))
+}
+
+/// The JSON of a sub-plan, without the code fence models put around it.
+/// Everything else about it is parsed strictly.
+fn unfenced(answer: &str) -> &str {
+    let text = answer.trim();
+    let inner = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"));
+    inner.map_or(text, str::trim)
+}
+
+fn is_supervisor(f: &Fabric, run: &RunId, task: &TaskId) -> bool {
+    f.with_ctx(|rt| Ok(rt.orch.as_ref().is_some_and(|o| o.is_supervisor(run, task))))
+        .unwrap_or(false)
 }
 
 /// Execute one effect and report it back; returns the follow-up effects.
-async fn execute<F, Fut>(f: &Fabric, infer: &mut F, effect: Effect) -> Vec<Effect>
+async fn execute<F, Fut>(f: &Fabric, infer: &F, effect: Effect) -> Vec<Effect>
 where
-    F: FnMut(HostInferenceRequest) -> Fut,
+    F: Fn(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
     let (run, task) = (effect.run(), effect.task().clone());
@@ -586,7 +617,24 @@ where
             subject,
             ..
         } => execute_scribe(f, &ns, subject, source, namespace),
-        Effect::Infer { .. } => execute_infer(f, &ns, infer, &effect).await,
+        Effect::Infer { subject, .. } => match ask_model(f, &ns, infer, &effect).await {
+            Err(failure) => failure,
+            Ok((plan, cost)) if is_supervisor(f, &run, &task) => {
+                let now = darm_core::time::now_ms();
+                let spliced = f.with_ctx(|rt| {
+                    let json = unfenced(&plan).as_bytes();
+                    // A rejected sub-plan is recorded as the task's failure.
+                    let orch = rt.orch.as_mut();
+                    Ok(orch
+                        .and_then(|o| o.complete_plan(run, &task, attempt, json, cost, now).ok()))
+                });
+                return spliced.ok().flatten().unwrap_or_default();
+            }
+            Ok((answer, cost)) => {
+                let summary = answer.chars().take(200).collect();
+                store_output(f, subject, &ns, &answer, summary, cost)
+            }
+        },
         Effect::CallTool {
             name,
             args,
@@ -636,40 +684,66 @@ where
     .unwrap_or_default()
 }
 
-/// Poll and execute until the orchestrator is idle or `max_rounds` pass.
-pub async fn drive<F, Fut>(f: &Fabric, infer: &mut F, max_rounds: usize)
+/// Execute what is due until nothing is left to do now. Effects run at the
+/// same time; the orchestrator hands out no more than its limits allow.
+pub async fn drive<F, Fut>(f: &Fabric, infer: &F)
 where
-    F: FnMut(HostInferenceRequest) -> Fut,
+    F: Fn(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
-    drive_from(f, infer, Vec::new(), max_rounds).await;
+    drive_from(f, infer, Vec::new()).await;
 }
 
 /// Like [`drive`], starting with effects a call already returned (the
 /// orchestrator has recorded them as dispatched, so they must be executed).
-pub async fn drive_from<F, Fut>(f: &Fabric, infer: &mut F, initial: Vec<Effect>, max_rounds: usize)
+pub async fn drive_from<F, Fut>(f: &Fabric, infer: &F, initial: Vec<Effect>)
 where
-    F: FnMut(HostInferenceRequest) -> Fut,
+    F: Fn(HostInferenceRequest) -> Fut,
     Fut: Future<Output = anyhow::Result<HostInferenceResponse>>,
 {
-    let mut first = Some(initial);
-    for _ in 0..max_rounds.min(MAX_ROUNDS) {
+    let mut running = FuturesUnordered::new();
+    let mut due = initial;
+    loop {
         let now = darm_core::time::now_ms();
-        let mut queue = match first.take() {
-            Some(effects) if !effects.is_empty() => effects,
-            _ => match f
-                .with_ctx(|rt| Ok(rt.orch.as_mut().map(|o| o.poll(now)).unwrap_or_default()))
-            {
-                Ok(effects) => effects,
-                Err(_) => return,
-            },
-        };
-        if queue.is_empty() {
-            return;
+        let polled = f.with_ctx(|rt| Ok(rt.orch.as_mut().map(|o| o.poll(now)).unwrap_or_default()));
+        due.extend(polled.unwrap_or_default());
+        for effect in due.drain(..) {
+            running.push(execute(f, infer, effect));
         }
-        while let Some(effect) = queue.pop() {
-            queue.extend(execute(f, infer, effect).await);
+        match running.next().await {
+            Some(follow_ups) => due = follow_ups,
+            None => return,
         }
+    }
+}
+
+/// Drive in the background: a run may take far longer than a request may.
+pub fn spawn_drive(f: &Fabric, context: &PluginContext<'_>, initial: Vec<Effect>) {
+    let (f, context) = (f.clone(), context.owned());
+    tokio::spawn(async move {
+        let infer = |request| context.infer(request);
+        drive_from(&f, &infer, initial).await;
+    });
+}
+
+/// Start `initial` and whatever is due, and report the run once it stops or
+/// `wait` is over. It goes on in the background.
+async fn follow(
+    f: &Fabric,
+    context: &PluginContext<'_>,
+    run: &RunId,
+    mut initial: Vec<Effect>,
+    wait: Duration,
+) -> Result<Value, PluginError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        spawn_drive(f, context, std::mem::take(&mut initial));
+        let status = f.with_ctx(|rt| status_json(rt, run))?;
+        let working = matches!(status["state"].as_str(), Some("queued" | "running"));
+        if !working || Instant::now() >= deadline {
+            return Ok(status);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -684,17 +758,14 @@ pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
             Box::pin(async move {
                 let wait = args.wait_ms.unwrap_or(0).min(MAX_WAIT_MS);
                 let run = f.with_ctx(|rt| submit(rt, args, now_ms()))?;
-                let mut infer = |req| infer_context.infer(req);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
-                loop {
-                    drive(&f, &mut infer, MAX_ROUNDS).await;
-                    let done = f.with_ctx(|rt| status_json(rt, &run))?;
-                    let finished = !matches!(done["state"].as_str(), Some("queued" | "running"));
-                    if finished || std::time::Instant::now() >= deadline {
-                        return Ok(done);
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+                follow(
+                    &f,
+                    &infer_context,
+                    &run,
+                    Vec::new(),
+                    Duration::from_millis(wait),
+                )
+                .await
             })
         },
     );
@@ -731,9 +802,8 @@ pub fn register(router: &mut OperationRouter, fabric: &Fabric) {
                         .approve(run, &task, a.allow, now_ms())
                         .map_err(orch_err)
                 })?;
-                let mut infer = |req| infer_context.infer(req);
-                drive_from(&f, &mut infer, effects, MAX_ROUNDS).await;
-                f.with_ctx(|rt| status_json(rt, &run))
+                let wait = Duration::from_millis(MAX_WAIT_MS);
+                follow(&f, &infer_context, &run, effects, wait).await
             })
         },
     );

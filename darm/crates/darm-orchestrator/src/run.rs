@@ -292,6 +292,37 @@ impl Orchestrator {
     ) -> Result<RunRt> {
         plan.validate(&self.limits)?;
         let grants = self.operator_grants.attenuate(&plan.grants)?;
+        self.build_with(owner, plan, nonce, at_ms, grants)
+    }
+
+    /// Rebuild a journaled run. Its plan was accepted once, so grants the
+    /// operator has withdrawn since are dropped and do not make the journal
+    /// unreadable; work that still needs them is denied.
+    fn rebuild_run(&self, owner: &str, plan: &Plan, nonce: u64, at_ms: u64) -> Result<RunRt> {
+        plan.validate(&self.limits)?;
+        let grants = self.operator_grants.still_granted(&plan.grants);
+        let mut plan = plan.clone();
+        let id = run_id_for(&plan, owner, nonce);
+        for task in &mut plan.tasks {
+            if let Some(requested) = &task.grants {
+                let kept = grants.still_granted(requested);
+                task.grants = Some(kept.capabilities().cloned().collect());
+            }
+        }
+        let mut run = self.build_with(owner, &plan, nonce, at_ms, grants)?;
+        // The id covers the plan as it was submitted.
+        run.id = id;
+        Ok(run)
+    }
+
+    fn build_with(
+        &self,
+        owner: &str,
+        plan: &Plan,
+        nonce: u64,
+        at_ms: u64,
+        grants: Grants,
+    ) -> Result<RunRt> {
         let budget = plan.budget.unwrap_or_default().clamped(&self.ceiling);
         if plan.tasks.len() > budget.max_tasks as usize {
             return Err(OrchError::BudgetExceeded("tasks"));
@@ -415,7 +446,7 @@ impl Orchestrator {
                 if owner != "operator" && owner != "api" {
                     return Err(OrchError::Journal("bad owner".into()));
                 }
-                let built = self.build_run(owner, plan, *nonce, *at_ms)?;
+                let built = self.rebuild_run(owner, plan, *nonce, *at_ms)?;
                 if parse_run(run)? != built.id {
                     return Err(OrchError::Journal("run id mismatch".into()));
                 }
@@ -700,7 +731,12 @@ impl Orchestrator {
             }
         }
         if self.runs[ri].tasks.iter().all(TaskRt::terminal) {
-            self.end_run(ri, RunBase::Succeeded, at_ms);
+            // The last task has no later reservation to fail on an overrun.
+            let base = match self.runs[ri].ledger.overrun() {
+                Some(what) => RunBase::Failed(format!("budget exceeded: {what}")),
+                None => RunBase::Succeeded,
+            };
+            self.end_run(ri, base, at_ms);
         }
     }
 }
